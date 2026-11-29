@@ -1,0 +1,192 @@
+name: Build & Publish APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Release version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Publish FaizoWorld APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and release flags
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version_name }}
+        run: |
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            RAW_VERSION="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_VERSION="${INPUT_VERSION}"
+            SHOULD_RELEASE="true"
+          else
+            RAW_VERSION="1.0.${{ github.run_number }}"
+            SHOULD_RELEASE="false"
+          fi
+
+          CLEAN_VERSION="${RAW_VERSION#v}"
+          if [[ -z "$CLEAN_VERSION" ]]; then
+            CLEAN_VERSION="1.0.${{ github.run_number }}"
+          fi
+
+          echo "app_version_name=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "app_version_code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=v${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Detect signing mode (Release secret or Zero-Config built-in keystore)
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_STORE_PASSWORD" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "${{ runner.temp }}/upload-keystore.jks"
+            if [[ ! -s "${{ runner.temp }}/upload-keystore.jks" ]]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 decoded to an empty file."
+              exit 1
+            fi
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Building signed Release APK using repository secrets."
+          else
+            if [[ ! -f "debug.keystore" ]]; then
+              if [[ ! -f "debug.keystore.base64" ]]; then
+                echo "::error::Neither release secrets nor debug.keystore.base64 were found."
+                exit 1
+              fi
+              tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+              echo "CREATED_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
+            fi
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets set — building zero-config installable APK using bundled debug.keystore.base64."
+          fi
+
+      - name: Ensure google-services.json if provided via secret
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [[ ! -f "app/google-services.json" && -n "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            echo "CREATED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Run core JVM unit tests
+        run: gradle :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
+
+      - name: Build signed Release APK
+        if: steps.signing.outputs.mode == 'release'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/upload-keystore.jks
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VERSION_NAME: ${{ steps.meta.outputs.app_version_name }}
+          APP_VERSION_CODE: ${{ steps.meta.outputs.app_version_code }}
+          TURN_SERVER_URL: ${{ secrets.TURN_SERVER_URL }}
+          TURN_USERNAME: ${{ secrets.TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.TURN_CREDENTIAL }}
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Build zero-config installable APK
+        if: steps.signing.outputs.mode == 'debug'
+        env:
+          APP_VERSION_NAME: ${{ steps.meta.outputs.app_version_name }}
+          APP_VERSION_CODE: ${{ steps.meta.outputs.app_version_code }}
+          TURN_SERVER_URL: ${{ secrets.TURN_SERVER_URL }}
+          TURN_USERNAME: ${{ secrets.TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.TURN_CREDENTIAL }}
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Package APK for download
+        id: package
+        shell: bash
+        run: |
+          mkdir -p "${{ runner.temp }}/release-assets"
+          if [[ "${{ steps.signing.outputs.mode }}" == "release" ]]; then
+            APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+            ASSET_NAME="FaizoWorld-${{ steps.meta.outputs.app_version_name }}-release.apk"
+          else
+            APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+            ASSET_NAME="FaizoWorld-${{ steps.meta.outputs.app_version_name }}.apk"
+          fi
+
+          if [[ -z "$APK_PATH" || ! -f "$APK_PATH" ]]; then
+            echo "::error::No APK was generated."
+            exit 1
+          fi
+
+          TARGET_APK="${{ runner.temp }}/release-assets/${ASSET_NAME}"
+          cp "$APK_PATH" "$TARGET_APK"
+          echo "asset_path=${TARGET_APK}" >> "$GITHUB_OUTPUT"
+          echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "$TARGET_APK"
+
+      - name: Clean up temporary files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${{ runner.temp }}/upload-keystore.jks"
+          if [[ "${{ env.CREATED_DEBUG_KEYSTORE }}" == "true" ]]; then
+            rm -f debug.keystore
+          fi
+          if [[ "${{ env.CREATED_GOOGLE_SERVICES }}" == "true" ]]; then
+            rm -f app/google-services.json
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.asset_name }}
+          path: ${{ steps.package.outputs.asset_path }}
+          retention-days: 30
+
+      - name: Publish APK to GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: FaizoWorld ${{ steps.meta.outputs.release_tag }}
+          prerelease: ${{ inputs.prerelease == true }}
+          generate_release_notes: true
+          files: ${{ steps.package.outputs.asset_path }}
