@@ -59,6 +59,12 @@ jobs:
           echo "release_tag=v${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
           echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
 
+      - name: Restore cached CI debug keystore
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: faizo-debug-keystore-v1
+
       - name: Detect signing mode (Release secret or Zero-Config built-in keystore)
         id: signing
         shell: bash
@@ -99,6 +105,25 @@ jobs:
             echo "mode=debug" >> "$GITHUB_OUTPUT"
             echo "Building zero-config installable APK."
           fi
+
+      - name: Print signing SHA fingerprints to workflow summary
+        shell: bash
+        env:
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          if [[ "${{ steps.signing.outputs.mode }}" == "release" ]]; then
+            KS_FILE="${{ runner.temp }}/upload-keystore.jks"
+            KS_PASS="$ANDROID_STORE_PASSWORD"
+            KS_ALIAS="upload"
+          else
+            KS_FILE="debug.keystore"
+            KS_PASS="android"
+            KS_ALIAS="androiddebugkey"
+          fi
+          {
+            echo "### APK Signing Certificate (${{ steps.signing.outputs.mode }})"
+            keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KS_ALIAS" | grep -E "SHA1:|SHA256:" || true
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Ensure google-services.json if provided via secret
         shell: bash
@@ -191,9 +216,6 @@ jobs:
         shell: bash
         run: |
           rm -f "${{ runner.temp }}/upload-keystore.jks"
-          if [[ "${{ env.CREATED_DEBUG_KEYSTORE }}" == "true" ]]; then
-            rm -f debug.keystore
-          fi
           if [[ "${{ env.CREATED_GOOGLE_SERVICES }}" == "true" ]]; then
             rm -f app/google-services.json
           fi
