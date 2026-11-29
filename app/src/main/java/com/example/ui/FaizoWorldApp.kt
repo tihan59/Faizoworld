@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,18 +21,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -64,7 +70,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -120,6 +128,7 @@ import com.example.ui.viewmodel.DiscoveryViewModel
 import com.example.ui.viewmodel.FriendLookupState
 import com.example.ui.viewmodel.LoginViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -127,6 +136,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 const val ROUTE_HOME = "home"
@@ -176,7 +186,7 @@ internal fun shouldNotifyInAppMessage(
 
 @Composable
 fun FaizoWorldApp(
-    auth: FirebaseAuth = Firebase.auth,
+    auth: FirebaseAuth? = null,
     deepLinkConversationId: String? = null,
     deepLinkAutoAcceptCallId: String? = null,
     skipSplash: Boolean = false,
@@ -190,7 +200,18 @@ fun FaizoWorldApp(
     val themeMode by themePrefs.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
     val appLanguage by themePrefs.appLanguage.collectAsStateWithLifecycle(initialValue = AppLanguage.ENGLISH)
     val quietFocusEnabled by themePrefs.quietFocusEnabled.collectAsStateWithLifecycle(initialValue = false)
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val isFirebaseReady = remember(context, auth) {
+        auth != null ||
+            FirebaseApp.getApps(context).isNotEmpty() ||
+            runCatching { FirebaseApp.initializeApp(context) != null }.getOrDefault(false)
+    }
+    val resolvedAuth = remember(auth, isFirebaseReady) {
+        auth ?: if (isFirebaseReady) runCatching { Firebase.auth }.getOrNull() else null
+    }
+    val authStateFlow = remember(resolvedAuth) {
+        resolvedAuth?.authStateFlow() ?: flowOf(null)
+    }
+    val currentUser by authStateFlow.collectAsStateWithLifecycle(initialValue = resolvedAuth?.currentUser)
     val loginVm: LoginViewModel = viewModel()
     var hadAuthenticatedSession by rememberSaveable { mutableStateOf(false) }
     var showSplash by rememberSaveable { mutableStateOf(!skipSplash) }
@@ -217,7 +238,61 @@ fun FaizoWorldApp(
         FaizoWorldTheme(themeMode = themeMode) {
             Box(modifier = Modifier.fillMaxSize()) {
                 val user = currentUser
-                if (user == null) {
+                if (resolvedAuth == null) {
+                    if (!showSplash) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("firebase_missing_notice"),
+                            color = MaterialTheme.colorScheme.background,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .safeDrawingPadding()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CloudOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(44.dp),
+                                        )
+                                        Text(
+                                            text = stringResource(id = R.string.firebase_config_missing_title),
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Text(
+                                            text = stringResource(id = R.string.firebase_config_missing_body),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = Color(0xFF070D1F),
+                        ) {}
+                    }
+                } else if (user == null) {
                     if (!showSplash) {
                         val loginState by loginVm.uiState.collectAsStateWithLifecycle()
                         LoginScreen(

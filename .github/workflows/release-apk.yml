@@ -66,6 +66,7 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_STORE_PASSWORD" && -n "$ANDROID_KEY_PASSWORD" ]]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "${{ runner.temp }}/upload-keystore.jks"
@@ -80,6 +81,9 @@ jobs:
               if [[ -f "debug.keystore.base64" ]]; then
                 tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
                 echo "Decoded debug.keystore from bundled debug.keystore.base64."
+              elif [[ -n "$ANDROID_DEBUG_KEYSTORE_BASE64" ]]; then
+                printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > debug.keystore
+                echo "Decoded debug.keystore from ANDROID_DEBUG_KEYSTORE_BASE64 secret."
               else
                 keytool -genkey -v \
                   -keystore debug.keystore \
@@ -99,11 +103,19 @@ jobs:
       - name: Ensure google-services.json if provided via secret
         shell: bash
         env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [[ ! -f "app/google-services.json" && -n "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 --decode > app/google-services.json
-            echo "CREATED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+          if [[ ! -f "app/google-services.json" ]]; then
+            if [[ -n "$GOOGLE_SERVICES_JSON" ]]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              echo "CREATED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+            elif [[ -n "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 --decode > app/google-services.json
+              echo "CREATED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+            else
+              echo "::warning::app/google-services.json was not found in the repository or secrets. Upload app/google-services.json on GitHub for Firebase and Google Sign-In to work in the APK."
+            fi
           fi
 
       - name: Set up Java 17
