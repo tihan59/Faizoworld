@@ -2,8 +2,6 @@ name: Build Faizoworld APK
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ "main" ]
 
 jobs:
   build:
@@ -19,25 +17,36 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Debug APK
+      - name: Ensure debug keystore exists
+        shell: bash
         run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x gradlew
-            ./gradlew wrapper --gradle-version 9.3.1 --distribution-type bin
-            ./gradlew assembleDebug
-          else
-            gradle wrapper --gradle-version 9.3.1 --distribution-type bin
-            chmod +x gradlew
-            ./gradlew assembleDebug
+          if [[ ! -f "debug.keystore" ]]; then
+            if [[ -f "debug.keystore.base64" ]]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            else
+              keytool -genkey -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Faizoworld-APK
-          path: "**/build/outputs/apk/debug/*.apk"
+          path: "app/build/outputs/apk/debug/*.apk"

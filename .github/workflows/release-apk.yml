@@ -77,15 +77,23 @@ jobs:
             echo "Building signed Release APK using repository secrets."
           else
             if [[ ! -f "debug.keystore" ]]; then
-              if [[ ! -f "debug.keystore.base64" ]]; then
-                echo "::error::Neither release secrets nor debug.keystore.base64 were found."
-                exit 1
+              if [[ -f "debug.keystore.base64" ]]; then
+                tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+                echo "Decoded debug.keystore from bundled debug.keystore.base64."
+              else
+                keytool -genkey -v \
+                  -keystore debug.keystore \
+                  -storepass android \
+                  -alias androiddebugkey \
+                  -keypass android \
+                  -keyalg RSA -keysize 2048 -validity 10000 \
+                  -dname "CN=Android Debug,O=Android,C=US"
+                echo "Generated temporary debug.keystore on runner using keytool."
               fi
-              tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
               echo "CREATED_DEBUG_KEYSTORE=true" >> "$GITHUB_ENV"
             fi
             echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "No release keystore secrets set — building zero-config installable APK using bundled debug.keystore.base64."
+            echo "Building zero-config installable APK."
           fi
 
       - name: Ensure google-services.json if provided via secret

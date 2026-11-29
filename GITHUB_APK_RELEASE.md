@@ -31,8 +31,9 @@
 
 ## কেন আগে ফেইল হয়েছিল এবং এখন কীভাবে ফিক্স হয়েছে?
 
-- আগে রিপোজিটরিতে `./gradlew` না থাকায় ও `debug.keystore` না থাকায় GitHub Actions বিল্ড ফেইল হতো।
-- এখন ওয়ার্কফ্লো নিজে থেকেই **Gradle 9.3.1** সেটআপ করে নেয় এবং প্রজেক্টের ভেতরের `debug.keystore.base64` ব্যবহার করে APK সাইন করে—ফলে কোনো পাসওয়ার্ড বা Secret ছাড়াই ডাউনলোডকৃত APK-তে Google Sign-In সহ সব ফিচার ঠিকভাবে কাজ করবে।
+- আগে রিপোজিটরিতে `./gradlew` না থাকায়, `debug.keystore` না থাকায় এবং `google-services.json` না থাকলে `default_web_client_id` এরর আসত—এখন সবগুলোই অটোমেটিক ফিক্স করা হয়েছে।
+- এখন ওয়ার্কফ্লো নিজে থেকেই **Gradle 9.3.1** সেটআপ করে নেয় এবং Keystore না থাকলে অটোমেটিক `debug.keystore` তৈরি করে APK বিল্ড করে।
+- *(নোট: AI Studio থেকে পুশ করার সময় যদি `app/google-services.json` ফাইলটি GitHub-এ না যায়, তবে APK ইনস্টল হবে কিন্তু Firebase লগইন চালু রাখতে GitHub-এর `app/` ফোল্ডারে `google-services.json` ফাইলটি আপলোড করে দিন।)*
 
 ---
 
