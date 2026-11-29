@@ -1,0 +1,693 @@
+package com.example
+
+import com.example.data.firebase.PhoneAndLookupUtils
+import com.example.data.firebase.ReleaseAppCheckStrategy
+import com.example.data.firebase.resolveAppCheckStrategy
+import com.example.data.media.ChatFileMetadataReader
+import com.example.data.media.WebRtcMeshCallClient
+import com.example.data.model.AppLanguage
+import com.example.data.model.AudioRouteOption
+import com.example.data.model.CallHistoryItem
+import com.example.data.model.ChatFilter
+import com.example.data.model.ChatMessage
+import com.example.data.model.ChatMood
+import com.example.data.model.ContactEntry
+import com.example.data.model.Conversation
+import com.example.data.model.MAX_GROUP_MESH_PARTICIPANTS
+import com.example.data.model.MessageType
+import com.example.data.model.PendingMediaUpload
+import com.example.data.model.ReportReason
+import com.example.data.model.ThemeMode
+import com.example.data.model.UserPresence
+import com.example.data.model.UserProfile
+import com.example.data.model.VoiceCallSession
+import com.example.data.repository.AiChatHelperRepository
+import com.example.data.repository.FaizoRepository
+import com.example.ui.components.extractLinkRanges
+import com.example.ui.components.isMissedOrDeclinedCallLog
+import com.example.ui.components.isPdfDocument
+import com.example.ui.components.isVideoCallLog
+import com.example.ui.components.localizedCallLogDisplay
+import com.example.ui.screens.SPLASH_CAPTION_TEXT
+import com.example.ui.screens.SPLASH_DURATION_MS
+import com.example.ui.shouldNotifyInAppMessage
+import com.example.ui.theme.resolveDarkTheme
+import com.example.ui.viewmodel.AuthProfileViewModel
+import com.example.ui.viewmodel.ChatDetailViewModel
+import com.example.ui.viewmodel.ChatsViewModel
+import com.example.ui.viewmodel.DiscoveryViewModel
+import com.example.ui.viewmodel.LoginViewModel
+import com.google.firebase.Timestamp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Date
+
+class ExampleUnitTest {
+    @Test
+    fun normalizeBdPhone_acceptsStandardFormats() {
+        assertEquals("+8801712345678", PhoneAndLookupUtils.normalizeBdPhone("01712345678"))
+        assertEquals("+8801712345678", PhoneAndLookupUtils.normalizeBdPhone("+880 1712-345678"))
+        assertEquals("+8801812345678", PhoneAndLookupUtils.normalizeBdPhone("8801812345678"))
+        assertEquals("+8801912345678", PhoneAndLookupUtils.normalizeBdPhone("1912345678"))
+    }
+
+    @Test
+    fun normalizeBdPhone_rejectsInvalidFormats() {
+        assertNull(PhoneAndLookupUtils.normalizeBdPhone("01212345678")) // 012 invalid BD operator
+        assertNull(PhoneAndLookupUtils.normalizeBdPhone("+14155550123")) // non-BD
+        assertNull(PhoneAndLookupUtils.normalizeBdPhone("0171234")) // too short
+    }
+
+    @Test
+    fun directConversationId_isOrderIndependent() {
+        val a = PhoneAndLookupUtils.directConversationId("user_b", "user_a")
+        val b = PhoneAndLookupUtils.directConversationId("user_a", "user_b")
+        assertEquals(a, b)
+        assertEquals("direct_user_a_user_b", a)
+    }
+
+    @Test
+    fun lookupDocIds_supportBothGmailAndSavedPhone() {
+        val first = PhoneAndLookupUtils.emailLookupDocId("Alice@Gmail.com ")
+        val second = PhoneAndLookupUtils.emailLookupDocId("alice@gmail.com")
+        assertEquals(first, second)
+        assertNotEquals("alice@gmail.com", first)
+        assertTrue(first.matches(Regex("^email_[a-f0-9]{64}$")))
+
+        val phoneDoc = PhoneAndLookupUtils.phoneLookupDocId("+8801712345678")
+        assertEquals("phone_8801712345678", phoneDoc)
+    }
+
+    @Test
+    fun chatMoodAndMessageType_resolveSafely() {
+        assertEquals(ChatMood.DHAKA_SUNSET, ChatMood.fromKey("dhaka_sunset"))
+        assertEquals(ChatMood.INDIGO_SKY, ChatMood.fromKey("unknown_key"))
+        assertEquals(MessageType.VOICE, MessageType.fromRaw("voice"))
+        assertEquals(MessageType.TEXT, MessageType.fromRaw(null))
+    }
+
+    @Test
+    fun temporaryNote_calculatesRemainingAndExpiration() {
+        val createdAtMillis = 1_700_000_000_000L
+        val msg = ChatMessage(
+            id = "m1",
+            messageType = MessageType.TEMP_NOTE.raw,
+            ttlSeconds = 60L,
+            createdAt = Timestamp(Date(createdAtMillis)),
+        )
+        assertTrue(msg.isTemporaryNote())
+        assertEquals(20L, msg.remainingSeconds(createdAtMillis + 40_000L))
+        assertFalse(msg.isExpired(createdAtMillis + 40_000L))
+        assertTrue(msg.isExpired(createdAtMillis + 65_000L))
+    }
+
+    @Test
+    fun conversationSearchMetadata_matchesParticipantNameAndContent() {
+        val conv = Conversation(
+            id = "group_dhaka",
+            type = "group",
+            title = "Weekend Adda",
+            memberUids = listOf("u1", "u2", "u3"),
+            memberNames = mapOf(
+                "u1" to "Tihan Ahmed",
+                "u2" to "Nusrat Jahan",
+                "u3" to "Rafiq Islam",
+            ),
+            lastMessageText = "Meet at Dhanmondi at 6 PM",
+            anchorText = "Bring cricket bat",
+        )
+
+        val byParticipant = FaizoRepository.matchConversationMetadata(conv, "u1", "nusrat")
+        assertEquals("Nusrat Jahan", byParticipant?.matchedParticipantName)
+
+        val byMessage = FaizoRepository.matchConversationMetadata(conv, "u1", "dhanmondi")
+        assertEquals("Meet at Dhanmondi at 6 PM", byMessage?.matchedMessageSnippet)
+
+        val byAnchor = FaizoRepository.matchConversationMetadata(conv, "u1", "cricket")
+        assertEquals("Pinned: Bring cricket bat", byAnchor?.matchedMessageSnippet)
+
+        assertNull(FaizoRepository.matchConversationMetadata(conv, "u1", "sylhet"))
+    }
+
+    @Test
+    fun userPresence_evaluatesOnlineStalenessAndLastSeen() {
+        val now = 1_700_000_200_000L
+        val freshOnline = UserPresence(
+            uid = "u2",
+            online = true,
+            lastActiveAt = Timestamp(Date(now - 30_000L)),
+        )
+        assertTrue(freshOnline.isEffectivelyOnline(now))
+        assertEquals("Online", freshOnline.statusLabel(nowMillis = now))
+        assertEquals("সক্রিয়", freshOnline.statusLabel(isBangla = true, nowMillis = now))
+
+        val staleOnline = UserPresence(
+            uid = "u2",
+            online = true,
+            lastActiveAt = Timestamp(Date(now - 180_000L)),
+        )
+        assertFalse(staleOnline.isEffectivelyOnline(now))
+        assertEquals("Last seen 3m ago", staleOnline.statusLabel(nowMillis = now))
+        assertEquals("3মি আগে দেখা গেছে", staleOnline.statusLabel(isBangla = true, nowMillis = now))
+
+        val explicitOffline = UserPresence(
+            uid = "u2",
+            online = false,
+            lastActiveAt = Timestamp(Date(now - 20_000L)),
+        )
+        assertFalse(explicitOffline.isEffectivelyOnline(now))
+        assertEquals("Last seen just now", explicitOffline.statusLabel(nowMillis = now))
+        assertEquals("এইমাত্র দেখা গেছে", explicitOffline.statusLabel(isBangla = true, nowMillis = now))
+
+        val direct = Conversation(
+            id = "direct_u1_u2",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+        )
+        assertEquals("u2", direct.directPartnerUid("u1"))
+    }
+
+    @Test
+    fun conversationTypingStatus_handlesDirectGroupAndExpiry() {
+        val now = 1_700_000_500_000L
+
+        val directWithSelfOnly = Conversation(
+            id = "direct_u1_u2",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+            typingUpdatedAt = mapOf("u1" to Timestamp(Date(now - 1_000L))),
+        )
+        assertNull(directWithSelfOnly.typingStatusLabel("u1", nowMillis = now))
+
+        val directWithPeer = directWithSelfOnly.copy(
+            typingUpdatedAt = mapOf("u2" to Timestamp(Date(now - 2_000L)))
+        )
+        assertEquals("typing...", directWithPeer.typingStatusLabel("u1", nowMillis = now))
+        assertEquals("টাইপ করছেন...", directWithPeer.typingStatusLabel("u1", isBangla = true, nowMillis = now))
+        assertNull(directWithPeer.typingStatusLabel("u1", nowMillis = now + 10_000L))
+
+        val groupOneTyping = Conversation(
+            id = "group_1",
+            type = "group",
+            title = "Team",
+            memberUids = listOf("u1", "u2", "u3", "u4"),
+            memberNames = mapOf("u1" to "Tihan", "u2" to "Nusrat Jahan", "u3" to "Rafiq", "u4" to "Mitu"),
+            typingUpdatedAt = mapOf("u2" to Timestamp(Date(now - 1_500L))),
+        )
+        assertEquals("Nusrat is typing...", groupOneTyping.typingStatusLabel("u1", nowMillis = now))
+        assertEquals("Nusrat টাইপ করছেন...", groupOneTyping.typingStatusLabel("u1", isBangla = true, nowMillis = now))
+
+        val groupTwoTyping = groupOneTyping.copy(
+            typingUpdatedAt = mapOf(
+                "u2" to Timestamp(Date(now - 1_500L)),
+                "u3" to Timestamp(Date(now - 2_000L)),
+            )
+        )
+        assertEquals("Nusrat and Rafiq are typing...", groupTwoTyping.typingStatusLabel("u1", nowMillis = now))
+
+        val groupThreeTyping = groupOneTyping.copy(
+            typingUpdatedAt = mapOf(
+                "u2" to Timestamp(Date(now - 1_500L)),
+                "u3" to Timestamp(Date(now - 2_000L)),
+                "u4" to Timestamp(Date(now - 2_500L)),
+            )
+        )
+        assertEquals("Nusrat and 2 others are typing...", groupThreeTyping.typingStatusLabel("u1", nowMillis = now))
+    }
+
+    @Test
+    fun matchesSearchKeywords_supportsExactAndMultiTokenQueries() {
+        assertTrue(FaizoRepository.matchesSearchKeywords("Meet at Dhanmondi Lake around 6 PM", "dhanmondi"))
+        assertTrue(FaizoRepository.matchesSearchKeywords("Meet at Dhanmondi Lake around 6 PM", "dhanmondi 6"))
+        assertFalse(FaizoRepository.matchesSearchKeywords("Meet at Dhanmondi Lake around 6 PM", "dhanmondi sylhet"))
+        assertFalse(FaizoRepository.matchesSearchKeywords("", "dhanmondi"))
+    }
+
+    @Test
+    fun resolveDarkTheme_respectsManualAndSystemModes() {
+        assertFalse(resolveDarkTheme(ThemeMode.SYSTEM, systemIsDark = false))
+        assertTrue(resolveDarkTheme(ThemeMode.SYSTEM, systemIsDark = true))
+        assertFalse(resolveDarkTheme(ThemeMode.LIGHT, systemIsDark = true))
+        assertTrue(resolveDarkTheme(ThemeMode.DARK, systemIsDark = false))
+    }
+
+    @Test
+    fun latestIncomingMessageForSmartReply_triggersOnlyForIncomingNonCallMessages() {
+        assertNull(AiChatHelperRepository.latestIncomingMessageForSmartReply(emptyList(), "u1"))
+
+        val incoming = ChatMessage(id = "m1", senderId = "u2", senderName = "Nusrat", text = "Kothay acho?")
+        assertEquals(
+            "m1",
+            AiChatHelperRepository.latestIncomingMessageForSmartReply(listOf(incoming), "u1")?.id,
+        )
+
+        val outgoing = ChatMessage(id = "m2", senderId = "u1", senderName = "Tihan", text = "Bashay achi")
+        assertNull(
+            AiChatHelperRepository.latestIncomingMessageForSmartReply(listOf(incoming, outgoing), "u1"),
+        )
+
+        val incomingCallLog = ChatMessage(
+            id = "m3",
+            senderId = "u2",
+            senderName = "Nusrat",
+            text = "Voice call",
+            messageType = MessageType.CALL_LOG.raw,
+        )
+        assertNull(
+            AiChatHelperRepository.latestIncomingMessageForSmartReply(listOf(incoming, incomingCallLog), "u1"),
+        )
+    }
+
+    @Test
+    fun onboardingState_prefillsGmailAndDefaultsBdPhoneWithoutOtp() {
+        val gmailUserState = AuthProfileViewModel.createInitialOnboardingState(
+            initialDisplayName = "Tihan",
+            initialPhoneNumber = "",
+            userEmail = " tihan@gmail.com ",
+        )
+        assertEquals("Tihan", gmailUserState.displayName)
+        assertEquals("tihan@gmail.com", gmailUserState.emailInput)
+        assertEquals("+880", gmailUserState.phoneInput)
+        assertFalse(gmailUserState.isSubmitting)
+
+        val existingPhoneState = AuthProfileViewModel.createInitialOnboardingState(
+            initialDisplayName = "Nusrat",
+            initialPhoneNumber = "01712345678",
+            userEmail = "nusrat@gmail.com",
+        )
+        assertEquals("+8801712345678", existingPhoneState.phoneInput)
+    }
+
+    @Test
+    fun loginViewModel_initializesCleanlyForGmailSignIn() {
+        val vm = LoginViewModel()
+        assertTrue(vm.uiState.value.isCheckingAutoSignIn)
+        assertFalse(vm.uiState.value.isGoogleSigningIn)
+        assertNull(vm.uiState.value.errorMessage)
+
+        vm.resetSessionUi()
+        assertFalse(vm.uiState.value.isCheckingAutoSignIn)
+        assertFalse(vm.uiState.value.isGoogleSigningIn)
+    }
+
+    @Test
+    fun filterSavedContacts_matchesNameAndSavedPhoneDigits() {
+        val contacts = listOf(
+            ContactEntry(contactUid = "u2", name = "Nusrat Jahan", phoneHint = "+880••••5678"),
+            ContactEntry(contactUid = "u3", name = "Rafiq Islam", phoneHint = "+880••••9012"),
+        )
+
+        assertEquals(2, DiscoveryViewModel.filterSavedContacts(contacts, "").size)
+        assertEquals(listOf("u2"), DiscoveryViewModel.filterSavedContacts(contacts, "nusrat").map { it.contactUid })
+        assertEquals(listOf("u3"), DiscoveryViewModel.filterSavedContacts(contacts, "01812349012").map { it.contactUid })
+        assertTrue(DiscoveryViewModel.filterSavedContacts(contacts, "unknown@gmail.com").isEmpty())
+    }
+
+    @Test
+    fun conversationHasIncomingCallFor_filtersSelfConnectedAndStaleCalls() {
+        val now = 1_700_000_900_000L
+        val ringingFromPeer = Conversation(
+            id = "direct_u1_u2",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+            activeCallId = "call_abc",
+            activeCallCallerId = "u2",
+            activeCallCallerName = "Nusrat",
+            activeCallStatus = "ringing",
+            activeCallUpdatedAt = Timestamp(Date(now - 5_000L)),
+        )
+        assertTrue(ringingFromPeer.hasIncomingCallFor("u1", nowMillis = now))
+        assertFalse(ringingFromPeer.hasIncomingCallFor("u2", nowMillis = now))
+
+        val connectedCall = ringingFromPeer.copy(activeCallStatus = "connected")
+        assertFalse(connectedCall.hasIncomingCallFor("u1", nowMillis = now))
+
+        val staleCall = ringingFromPeer.copy(activeCallUpdatedAt = Timestamp(Date(now - 120_000L)))
+        assertFalse(staleCall.hasIncomingCallFor("u1", nowMillis = now))
+
+        val clearedCall = ringingFromPeer.copy(activeCallId = null, activeCallStatus = null)
+        assertFalse(clearedCall.hasIncomingCallFor("u1", nowMillis = now))
+    }
+
+    @Test
+    fun appLanguage_resolvesEnglishAndBanglaEntries() {
+        assertEquals(AppLanguage.ENGLISH, AppLanguage.valueOf("ENGLISH"))
+        assertEquals(AppLanguage.BANGLA, AppLanguage.valueOf("BANGLA"))
+        assertEquals(2, AppLanguage.entries.size)
+    }
+
+    @Test
+    fun messageEditForwardAndSeen_helpersBehaveAccurately() {
+        val t1 = Timestamp(Date(1_700_000_000_000L))
+        val t2 = Timestamp(Date(1_700_000_050_000L))
+
+        val editableMsg = ChatMessage(
+            id = "m1",
+            senderId = "u1",
+            text = "Kemon acho?",
+            messageType = MessageType.TEXT.raw,
+            editedAt = t2,
+            forwardedFromName = "Rafiq",
+            createdAt = t1,
+        )
+        assertTrue(editableMsg.isEdited())
+        assertTrue(editableMsg.isForwarded())
+        assertTrue(editableMsg.canEdit("u1"))
+        assertFalse(editableMsg.canEdit("u2"))
+
+        val imageMsg = editableMsg.copy(messageType = MessageType.IMAGE.raw)
+        assertFalse(imageMsg.canEdit("u1"))
+
+        val convSeen = Conversation(
+            id = "direct_u1_u2",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+            lastReadAt = mapOf("u2" to t2),
+        )
+        assertTrue(convSeen.isMessageSeenByOthers(editableMsg, "u1"))
+        assertFalse(convSeen.isMessageSeenByOthers(editableMsg, "u2"))
+
+        val convUnseen = convSeen.copy(
+            lastReadAt = mapOf("u2" to Timestamp(Date(1_699_999_900_000L)))
+        )
+        assertFalse(convUnseen.isMessageSeenByOthers(editableMsg, "u1"))
+    }
+
+    @Test
+    fun blockArchiveVideoAndPagination_helpersFilterAndSliceProperly() {
+        val profile = UserProfile(uid = "u1", blockedUids = listOf("u_bad"))
+        assertTrue(profile.hasBlocked("u_bad"))
+        assertFalse(profile.hasBlocked("u2"))
+        assertFalse(profile.hasBlocked(null))
+
+        val activeDirect = Conversation(id = "c1", type = "direct", memberUids = listOf("u1", "u2"), unreadCounts = mapOf("u1" to 2L))
+        val archivedGroup = Conversation(
+            id = "c2",
+            type = "group",
+            memberUids = listOf("u1", "u2", "u3"),
+            archivedBy = mapOf("u1" to true),
+            activeCallType = "video",
+        )
+        assertTrue(archivedGroup.isArchivedBy("u1"))
+        assertFalse(archivedGroup.isArchivedBy("u2"))
+        assertTrue(archivedGroup.hasIncomingVideoCall())
+
+        val all = listOf(activeDirect, archivedGroup)
+        assertEquals(listOf("c1"), ChatsViewModel.applyTypeFilter(all, ChatFilter.ALL, "u1").map { it.id })
+        assertEquals(listOf("c2"), ChatsViewModel.applyTypeFilter(all, ChatFilter.ARCHIVED, "u1").map { it.id })
+        assertTrue(ChatsViewModel.applyTypeFilter(all, ChatFilter.GROUP, "u1").isEmpty())
+
+        val messages = (1..120).map { ChatMessage(id = "m$it", text = "Message $it") }
+        val page1 = ChatDetailViewModel.sliceMessagesPage(messages, 50)
+        assertEquals(50, page1.size)
+        assertEquals("m71", page1.first().id)
+        assertEquals("m120", page1.last().id)
+
+        val page2 = ChatDetailViewModel.sliceMessagesPage(messages, 100)
+        assertEquals(100, page2.size)
+        assertEquals("m21", page2.first().id)
+    }
+
+    @Test
+    fun privacyClearChatVideoAndDelete_helpersWorkProperly() {
+        val now = 1_700_001_000_000L
+
+        val hiddenPresence = UserPresence(
+            uid = "u2",
+            online = true,
+            showOnlineStatus = false,
+            lastActiveAt = Timestamp(Date(now - 5_000L)),
+        )
+        assertFalse(hiddenPresence.isEffectivelyOnline(now))
+        assertEquals("Last seen hidden", hiddenPresence.statusLabel(isBangla = false, nowMillis = now))
+        assertEquals("সর্বশেষ দেখা গোপন", hiddenPresence.statusLabel(isBangla = true, nowMillis = now))
+
+        val clearedTs = Timestamp(Date(now - 60_000L))
+        val oldMsg = ChatMessage(id = "old", senderId = "u2", text = "Old", createdAt = Timestamp(Date(now - 120_000L)))
+        val newMsg = ChatMessage(id = "new", senderId = "u2", text = "New", createdAt = Timestamp(Date(now - 10_000L)))
+
+        val convClearedAfterLatest = Conversation(
+            id = "c1",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+            lastMessageText = "Old",
+            lastMessageAt = Timestamp(Date(now - 120_000L)),
+            clearedAt = mapOf("u1" to clearedTs),
+        )
+        assertTrue(convClearedAfterLatest.isClearedLatestMessage("u1"))
+        assertFalse(convClearedAfterLatest.isClearedLatestMessage("u2"))
+
+        val visibleAfterClear = ChatDetailViewModel.filterVisibleAfterClear(
+            messages = listOf(oldMsg, newMsg),
+            clearedAtMillis = convClearedAfterLatest.clearedAtMillisFor("u1"),
+        )
+        assertEquals(listOf("new"), visibleAfterClear.map { it.id })
+
+        assertEquals(MessageType.VIDEO, MessageType.fromRaw("video"))
+        assertEquals(MessageType.FILE, MessageType.fromRaw("file"))
+
+        val myMsg = ChatMessage(id = "m1", senderId = "u1", messageType = MessageType.IMAGE.raw)
+        assertTrue(myMsg.canDelete("u1"))
+        assertFalse(myMsg.canDelete("u2"))
+        val callLog = ChatMessage(id = "c_log", senderId = "u1", messageType = MessageType.CALL_LOG.raw)
+        assertFalse(callLog.canDelete("u1"))
+
+        assertEquals("512 B", ChatFileMetadataReader.formatFileSize(512L))
+        assertEquals("2.0 KB", ChatFileMetadataReader.formatFileSize(2048L))
+        assertEquals("1.5 MB", ChatFileMetadataReader.formatFileSize(1_572_864L))
+    }
+
+    @Test
+    fun muteLinksAndPdfHelpers_behaveAccurately() {
+        val mutedConv = Conversation(
+            id = "direct_u1_u2",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+            mutedBy = mapOf("u1" to true, "u2" to false),
+        )
+        assertTrue(mutedConv.isMutedBy("u1"))
+        assertFalse(mutedConv.isMutedBy("u2"))
+        assertFalse(mutedConv.isMutedBy("u3"))
+
+        val links = extractLinkRanges("Check https://faizoworld.app/docs, or www.example.com.")
+        assertEquals(2, links.size)
+        assertEquals("https://faizoworld.app/docs", links[0].second)
+        assertEquals("https://www.example.com", links[1].second)
+
+        assertTrue(isPdfDocument("https://storage.googleapis.com/bucket/o/invoice.pdf?alt=media", null))
+        assertTrue(isPdfDocument("https://storage.googleapis.com/bucket/o/blob?alt=media", "Report_2026.PDF"))
+        assertFalse(isPdfDocument("https://storage.googleapis.com/bucket/o/notes.txt", "notes.txt"))
+    }
+
+    @Test
+    fun meshCallBilingualCallLogsStarAndReport_helpersBehaveAccurately() {
+        assertTrue(isMissedOrDeclinedCallLog("Missed voice call"))
+        assertTrue(isMissedOrDeclinedCallLog("Declined video call"))
+        assertTrue(isMissedOrDeclinedCallLog("মিসড ভয়েস কল"))
+        assertTrue(isMissedOrDeclinedCallLog("বাতিল কল"))
+        assertTrue(isMissedOrDeclinedCallLog("প্রত্যাখ্যাত ভিডিও কল"))
+        assertFalse(isMissedOrDeclinedCallLog("Voice call (01:25)"))
+
+        assertTrue(isVideoCallLog("Missed video call"))
+        assertTrue(isVideoCallLog("মিসড ভিডিও কল"))
+        assertFalse(isVideoCallLog("মিসড ভয়েস কল"))
+
+        assertTrue(WebRtcMeshCallClient.shouldInitiateOffer("uid_a", "uid_b"))
+        assertFalse(WebRtcMeshCallClient.shouldInitiateOffer("uid_b", "uid_a"))
+        assertFalse(WebRtcMeshCallClient.shouldInitiateOffer("uid_a", "uid_a"))
+
+        val eligiblePeers = WebRtcMeshCallClient.filterEligibleMeshPeers(
+            joinedUids = listOf("u1", "u2", "u3", "u4", "u5", "u2"),
+            localUid = "u1",
+        )
+        assertEquals(listOf("u2", "u3", "u4"), eligiblePeers)
+        assertEquals(4, MAX_GROUP_MESH_PARTICIPANTS)
+
+        val starredMsg = ChatMessage(
+            id = "m_star",
+            text = "Important address",
+            starredBy = mapOf("u1" to true, "u2" to false),
+        )
+        assertTrue(starredMsg.isStarredBy("u1"))
+        assertFalse(starredMsg.isStarredBy("u2"))
+        assertFalse(starredMsg.isStarredBy("u3"))
+
+        val groupCallThreeJoined = VoiceCallSession(
+            id = "call_mesh",
+            callerId = "u1",
+            joinedUids = listOf("u1", "u2", "u3"),
+        )
+        assertTrue(groupCallThreeJoined.canJoinMoreParticipants("u4"))
+        assertTrue(groupCallThreeJoined.canJoinMoreParticipants("u2"))
+
+        val groupCallFull = groupCallThreeJoined.copy(joinedUids = listOf("u1", "u2", "u3", "u4"))
+        assertFalse(groupCallFull.canJoinMoreParticipants("u5"))
+        assertTrue(groupCallFull.canJoinMoreParticipants("u3"))
+
+        assertEquals(4, AudioRouteOption.entries.size)
+        assertEquals("harassment", ReportReason.HARASSMENT.raw)
+    }
+
+    @Test
+    fun callHistoryFilterLocalizedCallLogsAndOfflineTextQueue_workAccurately() {
+        val activeConv = Conversation(id = "c1", type = "direct", memberUids = listOf("u1", "u2"))
+        val archivedConv = Conversation(
+            id = "c2",
+            type = "group",
+            memberUids = listOf("u1", "u2", "u3"),
+            archivedBy = mapOf("u1" to true),
+        )
+        assertEquals(
+            listOf("c1"),
+            ChatsViewModel.applyTypeFilter(listOf(activeConv, archivedConv), ChatFilter.CALLS, "u1").map { it.id },
+        )
+
+        val outgoingVideoCall = CallHistoryItem(
+            callId = "call_1",
+            conversationId = "c1",
+            callerId = "u1",
+            callType = "video",
+            status = "ended",
+            durationSec = 95L,
+        )
+        assertTrue(outgoingVideoCall.isOutgoing("u1"))
+        assertFalse(outgoingVideoCall.isOutgoing("u2"))
+        assertTrue(outgoingVideoCall.isVideoCall())
+
+        assertEquals("মিসড ভয়েস কল", localizedCallLogDisplay("Missed voice call", isBangla = true))
+        assertEquals("Missed voice call", localizedCallLogDisplay("মিসড ভয়েস কল", isBangla = false))
+        assertEquals("প্রত্যাখ্যাত ভিডিও কল", localizedCallLogDisplay("Declined video call", isBangla = true))
+        assertEquals("Declined video call", localizedCallLogDisplay("প্রত্যাখ্যাত ভিডিও কল", isBangla = false))
+        assertEquals("গ্রুপ ভয়েস কল (01:25)", localizedCallLogDisplay("Group voice call (01:25)", isBangla = true))
+        assertEquals("Group voice call (01:25)", localizedCallLogDisplay("গ্রুপ ভয়েস কল (01:25)", isBangla = false))
+
+        val queuedText = PendingMediaUpload(
+            localId = "off_1",
+            messageType = MessageType.TEXT,
+            displayName = "Offline hello",
+            rawText = "Offline hello",
+        )
+        val queuedNote = PendingMediaUpload(
+            localId = "off_2",
+            messageType = MessageType.TEMP_NOTE,
+            displayName = "Disappearing",
+            rawText = "Disappearing",
+            ttlSeconds = 60L,
+        )
+        val queuedPhoto = PendingMediaUpload(
+            localId = "off_3",
+            messageType = MessageType.IMAGE,
+            displayName = "photo.jpg",
+        )
+        assertTrue(queuedText.isTextBased())
+        assertTrue(queuedNote.isTextBased())
+        assertFalse(queuedPhoto.isTextBased())
+    }
+
+    @Test
+    fun callHistorySearch_matchesNamesTypesStatusesAndBanglaKeywords() {
+        val calls = listOf(
+            CallHistoryItem(
+                callId = "call_1",
+                conversationId = "c1",
+                conversationTitle = "Nusrat Jahan",
+                callerId = "u2",
+                callerName = "Nusrat",
+                callType = "video",
+                status = "missed",
+            ),
+            CallHistoryItem(
+                callId = "call_2",
+                conversationId = "c2",
+                conversationTitle = "Dhaka Adda",
+                isGroup = true,
+                callerId = "u1",
+                callerName = "Tihan",
+                callType = "audio",
+                status = "ended",
+                durationSec = 120L,
+            ),
+            CallHistoryItem(
+                callId = "call_3",
+                conversationId = "c3",
+                conversationTitle = "Rafiq Islam",
+                callerId = "u3",
+                callerName = "Rafiq",
+                callType = "audio",
+                status = "declined",
+            ),
+        )
+
+        assertEquals(3, ChatsViewModel.filterCallHistory(calls, "").size)
+        assertEquals(listOf("call_1"), ChatsViewModel.filterCallHistory(calls, "Nusrat").map { it.callId })
+        assertEquals(listOf("call_1"), ChatsViewModel.filterCallHistory(calls, "ভিডিও").map { it.callId })
+        assertEquals(listOf("call_1"), ChatsViewModel.filterCallHistory(calls, "missed video").map { it.callId })
+        assertEquals(listOf("call_2"), ChatsViewModel.filterCallHistory(calls, "গ্রুপ").map { it.callId })
+        assertEquals(listOf("call_3"), ChatsViewModel.filterCallHistory(calls, "প্রত্যাখ্যাত").map { it.callId })
+        assertTrue(ChatsViewModel.filterCallHistory(calls, "nonexistent").isEmpty())
+    }
+
+    @Test
+    fun inAppMessageNotifications_suppressCallLogPreviewsAndResolveAppCheck() {
+        val regularMsgConv = Conversation(
+            id = "c1",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+            lastMessageText = "Assalamu Alaikum",
+            lastMessageType = MessageType.TEXT.raw,
+            lastMessageSenderId = "u2",
+        )
+        assertFalse(regularMsgConv.isCallLogPreview())
+        assertTrue(
+            shouldNotifyInAppMessage(
+                conversation = regularMsgConv,
+                currentUserId = "u1",
+                isAppForeground = false,
+                activeChatConversationId = null,
+                isBlockedSender = false,
+            )
+        )
+
+        val callLogByType = regularMsgConv.copy(
+            lastMessageText = "Voice call (00:32)",
+            lastMessageType = MessageType.CALL_LOG.raw,
+        )
+        assertTrue(callLogByType.isCallLogPreview())
+        assertFalse(
+            shouldNotifyInAppMessage(
+                conversation = callLogByType,
+                currentUserId = "u1",
+                isAppForeground = false,
+                activeChatConversationId = null,
+                isBlockedSender = false,
+            )
+        )
+
+        val legacyCallLogByPrefix = regularMsgConv.copy(
+            lastMessageText = "📞 Missed voice call",
+            lastMessageType = null,
+        )
+        assertTrue(legacyCallLogByPrefix.isCallLogPreview())
+        assertFalse(
+            shouldNotifyInAppMessage(
+                conversation = legacyCallLogByPrefix,
+                currentUserId = "u1",
+                isAppForeground = false,
+                activeChatConversationId = null,
+                isBlockedSender = false,
+            )
+        )
+
+        assertEquals(ReleaseAppCheckStrategy.DEBUG_PROVIDER, resolveAppCheckStrategy(isDebugBuild = true))
+        assertEquals(
+            ReleaseAppCheckStrategy.PLAY_INTEGRITY_WITH_RECAPTCHA_FALLBACK,
+            resolveAppCheckStrategy(isDebugBuild = false),
+        )
+        assertTrue(SPLASH_DURATION_MS in 4000L..4500L)
+        assertEquals("Faizoworld Powered by ZenthioniX", SPLASH_CAPTION_TEXT)
+    }
+}

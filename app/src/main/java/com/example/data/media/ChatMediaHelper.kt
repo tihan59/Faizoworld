@@ -1,0 +1,841 @@
+package com.example.data.media
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.media.ToneGenerator
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.util.Log
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import androidx.core.graphics.scale
+import com.example.data.model.AudioRouteOption
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.CopyOnWriteArraySet
+
+private const val MEDIA_TAG = "ChatMediaHelper"
+private const val MAX_IMAGE_EDGE_PX = 960
+private const val MAX_MEDIA_BASE64_CHARS = 480_000
+private const val MAX_HARD_BASE64_CHARS = 540_000
+private const val AVATAR_EDGE_PX = 240
+private const val MAX_AVATAR_BASE64_CHARS = 75_000
+private const val MAX_AVATAR_HARD_CHARS = 110_000
+private const val MAX_VOICE_DURATION_MS = 90_000
+private const val MAX_VOICE_DURATION_SEC = 90L
+
+object ChatImageCodec {
+    fun createCameraPhotoUri(context: Context): Pair<Uri, File> {
+        val dir = File(context.cacheDir, "camera_photos").apply { mkdirs() }
+        val file = File(dir, "fw_cam_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        return uri to file
+    }
+
+    suspend fun compressUriToBase64(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val exifRotation = readExifRotationDegrees(context, uri)
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            } ?: return@withContext Result.failure(IllegalArgumentException("Unable to read selected photo."))
+
+            val srcW = boundsOpts.outWidth.coerceAtLeast(1)
+            val srcH = boundsOpts.outHeight.coerceAtLeast(1)
+            var sampleSize = 1
+            while (srcW / sampleSize > MAX_IMAGE_EDGE_PX * 2 || srcH / sampleSize > MAX_IMAGE_EDGE_PX * 2) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return@withContext Result.failure(IllegalArgumentException("Could not decode image."))
+
+            val oriented = rotateBitmapIfNeeded(decoded, exifRotation)
+            if (oriented !== decoded) decoded.recycle()
+
+            val scaled = scaleDownIfNeeded(oriented, MAX_IMAGE_EDGE_PX)
+            if (scaled !== oriented) oriented.recycle()
+
+            var quality = 82
+            var encoded = ""
+            while (quality >= 36) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                if (encoded.length <= MAX_MEDIA_BASE64_CHARS) break
+                quality -= 10
+            }
+            scaled.recycle()
+
+            if (encoded.isBlank() || encoded.length > MAX_HARD_BASE64_CHARS) {
+                Result.failure(IllegalArgumentException("Image is too large even after compression."))
+            } else {
+                Result.success(encoded)
+            }
+        } catch (e: Exception) {
+            Log.e(MEDIA_TAG, "Photo compression failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun compressUriToAvatarBase64(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val exifRotation = readExifRotationDegrees(context, uri)
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            } ?: return@withContext Result.failure(IllegalArgumentException("Unable to read selected photo."))
+
+            val srcW = boundsOpts.outWidth.coerceAtLeast(1)
+            val srcH = boundsOpts.outHeight.coerceAtLeast(1)
+            var sampleSize = 1
+            while (srcW / sampleSize > AVATAR_EDGE_PX * 4 && srcH / sampleSize > AVATAR_EDGE_PX * 4) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return@withContext Result.failure(IllegalArgumentException("Could not decode image."))
+
+            val oriented = rotateBitmapIfNeeded(decoded, exifRotation)
+            if (oriented !== decoded) decoded.recycle()
+
+            val minSide = minOf(oriented.width, oriented.height).coerceAtLeast(1)
+            val cropX = ((oriented.width - minSide) / 2).coerceAtLeast(0)
+            val cropY = ((oriented.height - minSide) / 2).coerceAtLeast(0)
+            val squared = Bitmap.createBitmap(oriented, cropX, cropY, minSide, minSide)
+            if (squared !== oriented) oriented.recycle()
+
+            val scaled = if (squared.width > AVATAR_EDGE_PX) {
+                squared.scale(AVATAR_EDGE_PX, AVATAR_EDGE_PX, filter = true).also {
+                    if (it !== squared) squared.recycle()
+                }
+            } else {
+                squared
+            }
+
+            var quality = 80
+            var encoded = ""
+            while (quality >= 35) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                if (encoded.length <= MAX_AVATAR_BASE64_CHARS) break
+                quality -= 10
+            }
+            scaled.recycle()
+
+            if (encoded.isBlank() || encoded.length > MAX_AVATAR_HARD_CHARS) {
+                Result.failure(IllegalArgumentException("Avatar photo is too large even after compression."))
+            } else {
+                Result.success(encoded)
+            }
+        } catch (e: Exception) {
+            Log.e(MEDIA_TAG, "Avatar compression failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun readExifRotationDegrees(context: Context, uri: Uri): Int {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun rotateBitmapIfNeeded(bitmap: Bitmap, degrees: Int): Bitmap {
+        if (degrees == 0) return bitmap
+        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    fun isRemoteUrl(data: String?): Boolean {
+        val trimmed = data?.trim().orEmpty()
+        return trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+    }
+
+    fun decodeBase64ToBitmap(base64: String): Bitmap? {
+        if (isRemoteUrl(base64)) return null
+        return try {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (e: Exception) {
+            Log.w(MEDIA_TAG, "Failed to decode photo bytes", e)
+            null
+        }
+    }
+
+    private fun scaleDownIfNeeded(bitmap: Bitmap, maxEdge: Int): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= maxEdge && h <= maxEdge) return bitmap
+        val ratio = maxEdge.toFloat() / maxOf(w, h).toFloat()
+        val targetW = (w * ratio).toInt().coerceAtLeast(1)
+        val targetH = (h * ratio).toInt().coerceAtLeast(1)
+        return bitmap.scale(targetW, targetH, filter = true)
+    }
+}
+
+class VoiceNoteRecorder(private val context: Context) {
+    private var recorder: MediaRecorder? = null
+    private var outputFile: File? = null
+    private var startedAtMillis: Long = 0L
+
+    @Suppress("DEPRECATION")
+    fun start(): Boolean {
+        return try {
+            cancel()
+            val file = File(context.cacheDir, "fw_voice_${System.currentTimeMillis()}.m4a")
+            val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                MediaRecorder()
+            }
+            mediaRecorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(16000)
+                setAudioEncodingBitRate(24000)
+                setMaxDuration(MAX_VOICE_DURATION_MS)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+            recorder = mediaRecorder
+            outputFile = file
+            startedAtMillis = System.currentTimeMillis()
+            true
+        } catch (e: Exception) {
+            Log.e(MEDIA_TAG, "Failed to start voice note recording", e)
+            cancel()
+            false
+        }
+    }
+
+    fun readAmplitudeNormalized(): Float {
+        return try {
+            val amp = recorder?.maxAmplitude ?: 0
+            (amp / 22000f).coerceIn(0.08f, 1f)
+        } catch (_: Exception) {
+            0.1f
+        }
+    }
+
+    fun stopAndEncodeBase64(): Pair<String, Long>? {
+        val activeRecorder = recorder ?: return null
+        val file = outputFile
+        val elapsedSec = ((System.currentTimeMillis() - startedAtMillis) / 1000L).coerceIn(1L, MAX_VOICE_DURATION_SEC)
+        return try {
+            activeRecorder.stop()
+            activeRecorder.release()
+            recorder = null
+            if (file != null && file.exists() && file.length() > 0L) {
+                val bytes = file.readBytes()
+                file.delete()
+                outputFile = null
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                if (b64.length <= MAX_HARD_BASE64_CHARS) b64 to elapsedSec else null
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(MEDIA_TAG, "Failed to stop voice note recorder", e)
+            cancel()
+            null
+        }
+    }
+
+    fun cancel() {
+        try {
+            recorder?.reset()
+            recorder?.release()
+        } catch (_: Exception) {
+        } finally {
+            recorder = null
+        }
+        outputFile?.delete()
+        outputFile = null
+    }
+}
+
+class VoiceNotePlayer(private val context: Context) {
+    private var mediaPlayer: MediaPlayer? = null
+    private var activeTempFile: File? = null
+
+    private val _playingMessageId = MutableStateFlow<String?>(null)
+    val playingMessageId: StateFlow<String?> = _playingMessageId.asStateFlow()
+
+    private val _isPaused = MutableStateFlow(false)
+    val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
+
+    private val _progress = MutableStateFlow(0f)
+    val progress: StateFlow<Float> = _progress.asStateFlow()
+
+    private val _currentPositionMs = MutableStateFlow(0L)
+    val currentPositionMs: StateFlow<Long> = _currentPositionMs.asStateFlow()
+
+    private val _durationMs = MutableStateFlow(0L)
+    val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
+
+    fun togglePlay(messageId: String, mediaData: String) {
+        if (_playingMessageId.value == messageId) {
+            val player = mediaPlayer
+            if (player != null) {
+                try {
+                    if (_isPaused.value) {
+                        player.start()
+                        _isPaused.value = false
+                        return
+                    } else if (player.isPlaying) {
+                        player.pause()
+                        _isPaused.value = true
+                        updateProgress()
+                        return
+                    }
+                } catch (e: Exception) {
+                    Log.w(MEDIA_TAG, "Failed to toggle pause/resume", e)
+                }
+            }
+            stop()
+            return
+        }
+        stop()
+        try {
+            if (ChatImageCodec.isRemoteUrl(mediaData)) {
+                val player = MediaPlayer().apply {
+                    setDataSource(mediaData)
+                    setOnCompletionListener { stop() }
+                    setOnErrorListener { _, _, _ ->
+                        stop()
+                        true
+                    }
+                    setOnPreparedListener { mp ->
+                        _durationMs.value = mp.duration.toLong().coerceAtLeast(0L)
+                        _currentPositionMs.value = 0L
+                        _isPaused.value = false
+                        mp.start()
+                    }
+                    prepareAsync()
+                }
+                mediaPlayer = player
+                _playingMessageId.value = messageId
+                _isPaused.value = false
+                _progress.value = 0f
+                _currentPositionMs.value = 0L
+                _durationMs.value = 0L
+                return
+            }
+
+            val bytes = Base64.decode(mediaData, Base64.DEFAULT)
+            val tempFile = File(context.cacheDir, "play_$messageId.m4a")
+            tempFile.writeBytes(bytes)
+            activeTempFile = tempFile
+
+            val player = MediaPlayer().apply {
+                setDataSource(tempFile.absolutePath)
+                setOnCompletionListener {
+                    stop()
+                }
+                setOnErrorListener { _, _, _ ->
+                    stop()
+                    true
+                }
+                prepare()
+                _durationMs.value = duration.toLong().coerceAtLeast(0L)
+                _currentPositionMs.value = 0L
+                _isPaused.value = false
+                start()
+            }
+            mediaPlayer = player
+            _playingMessageId.value = messageId
+            _isPaused.value = false
+            _progress.value = 0f
+        } catch (e: Exception) {
+            Log.e(MEDIA_TAG, "Voice note playback failed", e)
+            stop()
+        }
+    }
+
+    fun seekToFraction(messageId: String, fraction: Float) {
+        if (_playingMessageId.value != messageId) return
+        val player = mediaPlayer ?: return
+        try {
+            val dur = player.duration.coerceAtLeast(0)
+            if (dur > 0) {
+                val clamped = fraction.coerceIn(0f, 1f)
+                val targetMs = (dur * clamped).toInt().coerceIn(0, dur)
+                player.seekTo(targetMs)
+                _durationMs.value = dur.toLong()
+                _currentPositionMs.value = targetMs.toLong()
+                _progress.value = clamped
+            }
+        } catch (e: Exception) {
+            Log.w(MEDIA_TAG, "Voice seek failed", e)
+        }
+    }
+
+    fun updateProgress() {
+        val player = mediaPlayer ?: return
+        try {
+            val dur = player.duration
+            if (dur > 0) {
+                _durationMs.value = dur.toLong()
+                val pos = player.currentPosition.coerceIn(0, dur)
+                _currentPositionMs.value = pos.toLong()
+                if (player.isPlaying || _isPaused.value) {
+                    _progress.value = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun stop() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        activeTempFile?.let { file ->
+            runCatching { file.delete() }
+        }
+        activeTempFile = null
+        _playingMessageId.value = null
+        _isPaused.value = false
+        _progress.value = 0f
+        _currentPositionMs.value = 0L
+        _durationMs.value = 0L
+    }
+}
+
+object IncomingRingtoneCoordinator {
+    private val activeControllers = CopyOnWriteArraySet<VoiceCallAudioController>()
+
+    fun register(controller: VoiceCallAudioController) {
+        activeControllers.add(controller)
+    }
+
+    fun unregister(controller: VoiceCallAudioController) {
+        activeControllers.remove(controller)
+    }
+
+    fun stopActiveRingtone() {
+        activeControllers.forEach { controller ->
+            runCatching { controller.stopRingtone() }
+        }
+    }
+}
+
+class VoiceCallAudioController(private val context: Context) {
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var ringtone: Ringtone? = null
+    private var ringbackJob: Job? = null
+    private var ringbackToneGenerator: ToneGenerator? = null
+    private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private var previousMode: Int = AudioManager.MODE_NORMAL
+    private var previousSpeaker: Boolean = false
+    private var activeSession: Boolean = false
+    private var callbackRegistered: Boolean = false
+    private var commListenerRegistered: Boolean = false
+
+    private val _availableAudioRoutes = MutableStateFlow(listOf(AudioRouteOption.SPEAKER, AudioRouteOption.EARPIECE))
+    val availableAudioRoutes: StateFlow<List<AudioRouteOption>> = _availableAudioRoutes.asStateFlow()
+
+    private val _activeAudioRoute = MutableStateFlow(AudioRouteOption.EARPIECE)
+    val activeAudioRoute: StateFlow<AudioRouteOption> = _activeAudioRoute.asStateFlow()
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshRoutesAndAutoSwitchIfPreferred()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            refreshRoutesAndAutoSwitchIfPreferred()
+        }
+    }
+
+    private val commDeviceListener: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        AudioManager.OnCommunicationDeviceChangedListener { device ->
+            val mapped = mapDeviceInfoToRoute(device)
+            if (mapped != null) {
+                _activeAudioRoute.value = mapped
+            }
+        }
+    } else {
+        null
+    }
+
+    fun startAudioSession(speakerOn: Boolean) {
+        stopRingtone()
+        audioManager?.let { am ->
+            if (!activeSession) {
+                previousMode = am.mode
+                @Suppress("DEPRECATION")
+                previousSpeaker = am.isSpeakerphoneOn
+                activeSession = true
+            }
+            runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+            registerDeviceListeners(am)
+            refreshAvailableRoutes()
+            val routes = _availableAudioRoutes.value
+            val initialRoute = when {
+                AudioRouteOption.BLUETOOTH in routes -> AudioRouteOption.BLUETOOTH
+                AudioRouteOption.WIRED_HEADSET in routes -> AudioRouteOption.WIRED_HEADSET
+                speakerOn -> AudioRouteOption.SPEAKER
+                else -> AudioRouteOption.EARPIECE
+            }
+            selectAudioRoute(initialRoute)
+        }
+    }
+
+    fun refreshAvailableRoutes() {
+        val am = audioManager ?: return
+        val detected = linkedSetOf<AudioRouteOption>()
+        runCatching {
+            val devices = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.availableCommunicationDevices
+            } else {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            }
+            devices.forEach { info ->
+                mapDeviceInfoToRoute(info)?.let { detected.add(it) }
+            }
+        }
+        detected.add(AudioRouteOption.SPEAKER)
+        detected.add(AudioRouteOption.EARPIECE)
+        val ordered = listOf(
+            AudioRouteOption.BLUETOOTH,
+            AudioRouteOption.WIRED_HEADSET,
+            AudioRouteOption.SPEAKER,
+            AudioRouteOption.EARPIECE,
+        ).filter { it in detected }
+        _availableAudioRoutes.value = ordered
+    }
+
+    fun selectAudioRoute(route: AudioRouteOption) {
+        val am = audioManager ?: return
+        _activeAudioRoute.value = route
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val commDevices = am.availableCommunicationDevices
+                val target = when (route) {
+                    AudioRouteOption.BLUETOOTH -> commDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                            it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                    }
+                    AudioRouteOption.WIRED_HEADSET -> commDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    }
+                    AudioRouteOption.SPEAKER -> commDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    AudioRouteOption.EARPIECE -> commDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                }
+                if (target != null && am.setCommunicationDevice(target)) {
+                    return
+                }
+            }
+
+            @Suppress("DEPRECATION")
+            when (route) {
+                AudioRouteOption.BLUETOOTH -> {
+                    am.isSpeakerphoneOn = false
+                    am.startBluetoothSco()
+                    am.isBluetoothScoOn = true
+                }
+                AudioRouteOption.WIRED_HEADSET -> {
+                    am.isBluetoothScoOn = false
+                    am.stopBluetoothSco()
+                    am.isSpeakerphoneOn = false
+                }
+                AudioRouteOption.SPEAKER -> {
+                    am.isBluetoothScoOn = false
+                    am.stopBluetoothSco()
+                    am.isSpeakerphoneOn = true
+                }
+                AudioRouteOption.EARPIECE -> {
+                    am.isBluetoothScoOn = false
+                    am.stopBluetoothSco()
+                    am.isSpeakerphoneOn = false
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(MEDIA_TAG, "Failed to switch audio route to $route", e)
+        }
+    }
+
+    fun setSpeakerphone(enabled: Boolean) {
+        selectAudioRoute(if (enabled) AudioRouteOption.SPEAKER else AudioRouteOption.EARPIECE)
+    }
+
+    fun startRingbackTone() {
+        if (ringbackJob?.isActive == true) return
+        ringbackJob = audioScope.launch {
+            val gen = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55) }.getOrNull()
+                ?: return@launch
+            ringbackToneGenerator = gen
+            try {
+                while (isActive) {
+                    runCatching { gen.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1400) }
+                    delay(3500L)
+                }
+            } finally {
+                runCatching { gen.stopTone() }
+                runCatching { gen.release() }
+                if (ringbackToneGenerator === gen) {
+                    ringbackToneGenerator = null
+                }
+            }
+        }
+    }
+
+    fun stopRingbackTone() {
+        ringbackJob?.cancel()
+        ringbackJob = null
+        runCatching { ringbackToneGenerator?.stopTone() }
+        runCatching { ringbackToneGenerator?.release() }
+        ringbackToneGenerator = null
+    }
+
+    fun startIncomingRingtone() {
+        IncomingRingtoneCoordinator.register(this)
+        if (ringtone?.isPlaying == true) return
+        try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val r = RingtoneManager.getRingtone(context, uri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                r?.isLooping = true
+            }
+            r?.play()
+            ringtone = r
+        } catch (e: Exception) {
+            Log.w(MEDIA_TAG, "Unable to start ringtone", e)
+        }
+    }
+
+    fun stopRingtone() {
+        IncomingRingtoneCoordinator.unregister(this)
+        try {
+            ringtone?.stop()
+        } catch (_: Exception) {
+        }
+        ringtone = null
+    }
+
+    fun stopAudioSession() {
+        stopRingtone()
+        stopRingbackTone()
+        if (!activeSession) return
+        activeSession = false
+        audioManager?.let { am ->
+            unregisterDeviceListeners(am)
+            try {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    am.isBluetoothScoOn = false
+                    am.stopBluetoothSco()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                }
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = previousSpeaker
+                am.mode = previousMode
+            } catch (_: Exception) {
+            }
+        }
+        _activeAudioRoute.value = AudioRouteOption.EARPIECE
+    }
+
+    private fun registerDeviceListeners(am: AudioManager) {
+        if (!callbackRegistered) {
+            runCatching {
+                am.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
+                callbackRegistered = true
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !commListenerRegistered) {
+            val listener = commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener
+            if (listener != null) {
+                runCatching {
+                    am.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
+                    commListenerRegistered = true
+                }
+            }
+        }
+    }
+
+    private fun unregisterDeviceListeners(am: AudioManager) {
+        if (callbackRegistered) {
+            runCatching { am.unregisterAudioDeviceCallback(deviceCallback) }
+            callbackRegistered = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commListenerRegistered) {
+            val listener = commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener
+            if (listener != null) {
+                runCatching { am.removeOnCommunicationDeviceChangedListener(listener) }
+            }
+            commListenerRegistered = false
+        }
+    }
+
+    private fun refreshRoutesAndAutoSwitchIfPreferred() {
+        val before = _availableAudioRoutes.value
+        refreshAvailableRoutes()
+        val after = _availableAudioRoutes.value
+        if (!activeSession) return
+        if (AudioRouteOption.BLUETOOTH in after && AudioRouteOption.BLUETOOTH !in before) {
+            selectAudioRoute(AudioRouteOption.BLUETOOTH)
+        } else if (AudioRouteOption.WIRED_HEADSET in after && AudioRouteOption.WIRED_HEADSET !in before) {
+            selectAudioRoute(AudioRouteOption.WIRED_HEADSET)
+        } else if (_activeAudioRoute.value !in after) {
+            selectAudioRoute(AudioRouteOption.EARPIECE)
+        }
+    }
+
+    private fun mapDeviceInfoToRoute(info: AudioDeviceInfo?): AudioRouteOption? {
+        if (info == null) return null
+        return when (info.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            AudioDeviceInfo.TYPE_HEARING_AID -> AudioRouteOption.BLUETOOTH
+
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET -> AudioRouteOption.WIRED_HEADSET
+
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioRouteOption.SPEAKER
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> AudioRouteOption.EARPIECE
+            else -> null
+        }
+    }
+}
+
+data class SelectedFileMeta(
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationSec: Long? = null,
+)
+
+object ChatFileMetadataReader {
+    fun readMeta(context: Context, uri: Uri, isVideo: Boolean = false): SelectedFileMeta {
+        val resolver = context.applicationContext.contentResolver
+        var displayName = if (isVideo) "video_${System.currentTimeMillis()}.mp4" else "document_${System.currentTimeMillis()}.pdf"
+        var sizeBytes = 0L
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val file = File(uri.path!!)
+            if (file.exists()) {
+                val rawName = file.name.substringAfter("__", file.name).trim()
+                if (rawName.isNotBlank()) displayName = rawName.take(140)
+                sizeBytes = file.length().coerceAtLeast(0L)
+            }
+        } else {
+            runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0) {
+                            val rawName = cursor.getString(nameIdx)?.trim()
+                            if (!rawName.isNullOrBlank()) displayName = rawName.take(140)
+                        }
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                        }
+                    }
+                }
+            }
+        }
+        val inferredExtMime = uri.path?.substringAfterLast('.', "")
+            ?.lowercase()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+        val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() }
+            ?: inferredExtMime
+            ?: if (isVideo) "video/mp4" else "application/pdf"
+        var durationSec: Long? = null
+        if (isVideo) {
+            val retriever = MediaMetadataRetriever()
+            runCatching {
+                retriever.setDataSource(context.applicationContext, uri)
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                if (durationMs != null && durationMs > 0L) {
+                    durationSec = (durationMs / 1000L).coerceIn(1L, 86400L)
+                }
+            }
+            runCatching { retriever.release() }
+        }
+        return SelectedFileMeta(
+            displayName = displayName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            durationSec = durationSec,
+        )
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> "${(safe / 1024.0).let { String.format("%.1f", it) }} KB"
+            else -> "${(safe / (1024.0 * 1024.0)).let { String.format("%.1f", it) }} MB"
+        }
+    }
+}

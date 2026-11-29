@@ -1,0 +1,6 @@
+{
+  "name": "FaizoWorld",
+  "description": "A modern, secure messaging app for Bangladesh with real-time 1-on-1 and group chats, friend discovery, and Bangla-English AI assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

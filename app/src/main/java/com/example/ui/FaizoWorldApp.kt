@@ -1,0 +1,1238 @@
+package com.example.ui
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.R
+import com.example.data.firebase.ThemePreferencesRepository
+import com.example.data.firebase.authStateFlow
+import com.example.data.media.NetworkConnectivityObserver
+import com.example.data.media.VoiceCallAudioController
+import com.example.data.model.AppLanguage
+import com.example.data.model.Conversation
+import com.example.data.model.ThemeMode
+import com.example.data.model.UiState
+import com.example.data.model.UserProfile
+import com.example.data.notifications.FaizoNotificationHelper
+import com.example.data.repository.AiChatHelperRepository
+import com.example.data.repository.FaizoRepository
+import com.example.ui.components.GlobalIncomingCallOverlay
+import com.example.ui.components.OfflineConnectivityBanner
+import com.example.ui.screens.ChatListScreen
+import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.CreateGroupSheet
+import com.example.ui.screens.FaizoSplashScreen
+import com.example.ui.screens.FindFriendsSheet
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.InviteOthersSheet
+import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.NewChatChooserSheet
+import com.example.ui.screens.PhoneOnboardingScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.SPLASH_DURATION_MS
+import com.example.ui.theme.FaizoWorldTheme
+import com.example.ui.theme.LocalAppLanguage
+import com.example.ui.theme.rememberAppStrings
+import com.example.ui.viewmodel.AuthProfileViewModel
+import com.example.ui.viewmodel.ChatDetailViewModel
+import com.example.ui.viewmodel.ChatsViewModel
+import com.example.ui.viewmodel.DiscoveryViewModel
+import com.example.ui.viewmodel.FriendLookupState
+import com.example.ui.viewmodel.LoginViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+const val ROUTE_HOME = "home"
+const val ROUTE_CHATS = "chats"
+const val ROUTE_PROFILE = "profile"
+const val ROUTE_CHAT_DETAIL =
+    "chat/{conversationId}?highlightMessageId={highlightMessageId}&autoAcceptCallId={autoAcceptCallId}"
+
+private fun chatDetailRoute(
+    conversationId: String,
+    highlightMessageId: String? = null,
+    autoAcceptCallId: String? = null,
+): String {
+    val params = buildList {
+        if (!highlightMessageId.isNullOrBlank()) {
+            add("highlightMessageId=${Uri.encode(highlightMessageId)}")
+        }
+        if (!autoAcceptCallId.isNullOrBlank()) {
+            add("autoAcceptCallId=${Uri.encode(autoAcceptCallId)}")
+        }
+    }
+    return if (params.isEmpty()) {
+        "chat/$conversationId"
+    } else {
+        "chat/$conversationId?${params.joinToString("&")}"
+    }
+}
+
+internal fun shouldNotifyInAppMessage(
+    conversation: Conversation,
+    currentUserId: String,
+    isAppForeground: Boolean,
+    activeChatConversationId: String?,
+    isBlockedSender: Boolean,
+): Boolean {
+    if (conversation.lastMessageSenderId.isBlank() || conversation.lastMessageSenderId == currentUserId) {
+        return false
+    }
+    if (isBlockedSender) return false
+    if (isAppForeground && activeChatConversationId == conversation.id) return false
+    if (conversation.isMutedBy(currentUserId)) return false
+    if (conversation.isClearedLatestMessage(currentUserId)) return false
+    if (conversation.lastMessageText.isBlank()) return false
+    if (conversation.isCallLogPreview()) return false
+    return true
+}
+
+@Composable
+fun FaizoWorldApp(
+    auth: FirebaseAuth = Firebase.auth,
+    deepLinkConversationId: String? = null,
+    deepLinkAutoAcceptCallId: String? = null,
+    skipSplash: Boolean = false,
+    onDeepLinkConsumed: () -> Unit = {},
+    onCallLockScreenStateChange: (Boolean) -> Unit = {},
+    onRequestUnlockForCall: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val themePrefs = remember(context) { ThemePreferencesRepository(context.applicationContext) }
+    val themeMode by themePrefs.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+    val appLanguage by themePrefs.appLanguage.collectAsStateWithLifecycle(initialValue = AppLanguage.ENGLISH)
+    val quietFocusEnabled by themePrefs.quietFocusEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val loginVm: LoginViewModel = viewModel()
+    var hadAuthenticatedSession by rememberSaveable { mutableStateOf(false) }
+    var showSplash by rememberSaveable { mutableStateOf(!skipSplash) }
+
+    LaunchedEffect(skipSplash) {
+        if (skipSplash) {
+            showSplash = false
+        } else if (showSplash) {
+            delay(SPLASH_DURATION_MS)
+            showSplash = false
+        }
+    }
+
+    LaunchedEffect(currentUser) {
+        if (currentUser != null) {
+            hadAuthenticatedSession = true
+        } else if (hadAuthenticatedSession) {
+            loginVm.resetSessionUi()
+            hadAuthenticatedSession = false
+        }
+    }
+
+    CompositionLocalProvider(LocalAppLanguage provides appLanguage) {
+        FaizoWorldTheme(themeMode = themeMode) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                val user = currentUser
+                if (user == null) {
+                    if (!showSplash) {
+                        val loginState by loginVm.uiState.collectAsStateWithLifecycle()
+                        LoginScreen(
+                            state = loginState,
+                            onCheckAutoSignIn = { ctx, cm -> loginVm.checkAutoSignIn(ctx, cm, onAuthSuccess = {}) },
+                            onGoogleSignInClick = { ctx, cm -> loginVm.startGoogleSignIn(ctx, cm, onAuthSuccess = {}) },
+                        )
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = Color(0xFF070D1F),
+                        ) {}
+                    }
+                } else {
+                    val uid = user.uid
+                    key(uid) {
+                        AuthenticatedSessionHost(
+                            currentUserId = uid,
+                            initialDisplayName = user.displayName.orEmpty(),
+                            initialPhoneNumber = user.phoneNumber.orEmpty(),
+                            userEmail = user.email.orEmpty(),
+                            themeMode = themeMode,
+                            appLanguage = appLanguage,
+                            quietFocusEnabled = quietFocusEnabled,
+                            deepLinkConversationId = deepLinkConversationId,
+                            deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
+                            onDeepLinkConsumed = onDeepLinkConsumed,
+                            onCallLockScreenStateChange = onCallLockScreenStateChange,
+                            onRequestUnlockForCall = onRequestUnlockForCall,
+                            onThemeModeChange = { next ->
+                                scope.launch { themePrefs.setThemeMode(next) }
+                            },
+                            onAppLanguageChange = { next ->
+                                scope.launch { themePrefs.setAppLanguage(next) }
+                            },
+                            onToggleQuietFocus = { enabled ->
+                                scope.launch { themePrefs.setQuietFocusEnabled(enabled) }
+                            },
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showSplash,
+                    exit = fadeOut(animationSpec = tween(durationMillis = 450)),
+                ) {
+                    FaizoSplashScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedSessionHost(
+    currentUserId: String,
+    initialDisplayName: String,
+    initialPhoneNumber: String,
+    userEmail: String,
+    themeMode: ThemeMode,
+    appLanguage: AppLanguage,
+    quietFocusEnabled: Boolean,
+    deepLinkConversationId: String?,
+    deepLinkAutoAcceptCallId: String?,
+    onDeepLinkConsumed: () -> Unit,
+    onCallLockScreenStateChange: (Boolean) -> Unit,
+    onRequestUnlockForCall: () -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onAppLanguageChange: (AppLanguage) -> Unit,
+    onToggleQuietFocus: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val strings = rememberAppStrings()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val authProfileVm: AuthProfileViewModel = viewModel(
+        key = "auth_profile_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                AuthProfileViewModel(
+                    repository = FaizoRepository(db),
+                    currentUserId = currentUserId,
+                    initialDisplayName = initialDisplayName,
+                    initialPhoneNumber = initialPhoneNumber,
+                    userEmail = userEmail,
+                )
+            }
+        },
+    )
+
+    val profileState by authProfileVm.profileState.collectAsStateWithLifecycle()
+    val onboardingState by authProfileVm.onboardingState.collectAsStateWithLifecycle()
+    val isSavingProfile by authProfileVm.isSavingProfile.collectAsStateWithLifecycle()
+    val isDeletingAccount by authProfileVm.isDeletingAccount.collectAsStateWithLifecycle()
+    val requiresRecentLoginForDelete by authProfileVm.requiresRecentLoginForDelete.collectAsStateWithLifecycle()
+    val profileMessage by authProfileVm.profileEditMessage.collectAsStateWithLifecycle()
+
+    val presenceRepo = remember(currentUserId, context) {
+        FaizoRepository(
+            FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+        )
+    }
+
+    val showOnlineStatus = (profileState as? UiState.Success)?.data?.showOnlineStatus ?: true
+    val currentShowOnlineStatus by rememberUpdatedState(showOnlineStatus)
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, currentUserId, presenceRepo) {
+        var heartbeatJob: Job? = null
+        val startHeartbeat = {
+            heartbeatJob?.cancel()
+            heartbeatJob = scope.launch {
+                while (true) {
+                    presenceRepo.updatePresence(
+                        online = currentShowOnlineStatus,
+                        showOnlineStatus = currentShowOnlineStatus,
+                    )
+                    delay(35_000L)
+                }
+            }
+        }
+
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            startHeartbeat()
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> startHeartbeat()
+                Lifecycle.Event.ON_STOP -> {
+                    heartbeatJob?.cancel()
+                    heartbeatJob = null
+                    scope.launch(NonCancellable) {
+                        presenceRepo.updatePresence(
+                            online = false,
+                            showOnlineStatus = currentShowOnlineStatus,
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            heartbeatJob?.cancel()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            scope.launch(NonCancellable) {
+                presenceRepo.updatePresence(
+                    online = false,
+                    showOnlineStatus = currentShowOnlineStatus,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(currentUserId, showOnlineStatus) {
+        presenceRepo.updatePresence(
+            online = showOnlineStatus,
+            showOnlineStatus = showOnlineStatus,
+        )
+    }
+
+    LaunchedEffect(currentUserId) {
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    scope.launch {
+                        presenceRepo.upsertDeviceToken(token)
+                    }
+                }
+            }
+        }
+    }
+
+    val performLogout: () -> Unit = {
+        authProfileVm.performSafeLogout(
+            credentialManager = credentialManager,
+            showOnlineStatus = currentShowOnlineStatus,
+        )
+    }
+
+    when (val state = profileState) {
+        is UiState.Loading -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+        }
+
+        is UiState.Error -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = strings.unableToLoadProfile,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(onClick = performLogout) {
+                        Text(strings.switchAccount)
+                    }
+                }
+            }
+        }
+
+        is UiState.Success -> {
+            val profile = state.data
+            if (profile == null || !profile.phoneVerified) {
+                PhoneOnboardingScreen(
+                    state = onboardingState,
+                    userEmail = userEmail,
+                    onNameChange = authProfileVm::updateOnboardingName,
+                    onPhoneChange = authProfileVm::updateOnboardingPhone,
+                    onCompleteProfile = authProfileVm::completeProfile,
+                    onSignOutClick = performLogout,
+                )
+            } else {
+                MainShell(
+                    currentUser = profile,
+                    themeMode = themeMode,
+                    appLanguage = appLanguage,
+                    quietFocusEnabled = quietFocusEnabled,
+                    deepLinkConversationId = deepLinkConversationId,
+                    deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
+                    onDeepLinkConsumed = onDeepLinkConsumed,
+                    onCallLockScreenStateChange = onCallLockScreenStateChange,
+                    onRequestUnlockForCall = onRequestUnlockForCall,
+                    onThemeModeChange = onThemeModeChange,
+                    onAppLanguageChange = onAppLanguageChange,
+                    onToggleQuietFocus = onToggleQuietFocus,
+                    isSavingProfile = isSavingProfile,
+                    isDeletingAccount = isDeletingAccount,
+                    requiresRecentLoginForDelete = requiresRecentLoginForDelete,
+                    profileMessage = profileMessage,
+                    onUpdateAvatar = { uri ->
+                        authProfileVm.updateProfileAvatar(context, uri, profile)
+                    },
+                    onRemoveAvatar = {
+                        authProfileVm.removeProfileAvatar(profile)
+                    },
+                    onSetUserBlocked = { targetUid, blocked ->
+                        authProfileVm.setUserBlocked(targetUid, blocked, profile.blockedUids)
+                    },
+                    onSaveProfileEdits = { newName, newPhone, onDone ->
+                        authProfileVm.updateExistingProfile(
+                            newName = newName,
+                            newRawPhone = newPhone,
+                            oldPhoneNumber = profile.phoneNumber,
+                            currentEmail = profile.email.ifBlank { userEmail },
+                            onComplete = onDone,
+                        )
+                    },
+                    onSaveBio = { bio, onDone ->
+                        authProfileVm.updateBioAndOnlinePrivacy(
+                            currentUser = profile,
+                            bio = bio,
+                            showOnlineStatus = profile.showOnlineStatus,
+                            onComplete = onDone,
+                        )
+                    },
+                    onToggleOnlinePrivacy = { enabled ->
+                        authProfileVm.updateBioAndOnlinePrivacy(
+                            currentUser = profile,
+                            bio = profile.bio,
+                            showOnlineStatus = enabled,
+                        )
+                    },
+                    onDismissProfileMessage = authProfileVm::clearProfileMessage,
+                    onLogoutClick = performLogout,
+                    onDeleteAccountClick = { reauthFirst ->
+                        authProfileVm.deleteAccount(
+                            context = context,
+                            credentialManager = credentialManager,
+                            currentUser = profile,
+                            reauthenticateFirst = reauthFirst,
+                        )
+                    },
+                    onDismissRecentLoginPrompt = authProfileVm::dismissRecentLoginPrompt,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainShell(
+    currentUser: UserProfile,
+    themeMode: ThemeMode,
+    appLanguage: AppLanguage,
+    quietFocusEnabled: Boolean,
+    deepLinkConversationId: String?,
+    deepLinkAutoAcceptCallId: String?,
+    onDeepLinkConsumed: () -> Unit,
+    onCallLockScreenStateChange: (Boolean) -> Unit,
+    onRequestUnlockForCall: () -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onAppLanguageChange: (AppLanguage) -> Unit,
+    onToggleQuietFocus: (Boolean) -> Unit,
+    isSavingProfile: Boolean,
+    isDeletingAccount: Boolean,
+    requiresRecentLoginForDelete: Boolean,
+    profileMessage: String?,
+    onUpdateAvatar: (Uri) -> Unit,
+    onRemoveAvatar: () -> Unit,
+    onSetUserBlocked: (String, Boolean) -> Unit,
+    onSaveProfileEdits: (String, String, () -> Unit) -> Unit,
+    onSaveBio: (String, () -> Unit) -> Unit,
+    onToggleOnlinePrivacy: (Boolean) -> Unit,
+    onDismissProfileMessage: () -> Unit,
+    onLogoutClick: () -> Unit,
+    onDeleteAccountClick: (Boolean) -> Unit,
+    onDismissRecentLoginPrompt: () -> Unit,
+) {
+    val uid = currentUser.uid
+    val context = LocalContext.current
+    val strings = rememberAppStrings()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val activeChatConversationId = if (currentRoute?.startsWith("chat/") == true) {
+        backStackEntry?.arguments?.getString("conversationId")
+    } else {
+        null
+    }
+
+    val chatsVm: ChatsViewModel = viewModel(
+        key = "chats_$uid",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                ChatsViewModel(FaizoRepository(db), uid)
+            }
+        },
+    )
+    val discoveryVm: DiscoveryViewModel = viewModel(
+        key = "discovery_$uid",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                DiscoveryViewModel(FaizoRepository(db), uid)
+            }
+        },
+    )
+
+    val totalUnread by chatsVm.totalUnreadCount.collectAsStateWithLifecycle()
+    val rawConversations by chatsVm.rawConversationsList.collectAsStateWithLifecycle()
+    val incomingCallConversation by chatsVm.incomingCallConversation.collectAsStateWithLifecycle()
+
+    val contactsState by discoveryVm.contactsState.collectAsStateWithLifecycle()
+    val friendSearchQuery by discoveryVm.searchQuery.collectAsStateWithLifecycle()
+    val lookupState by discoveryVm.lookupState.collectAsStateWithLifecycle()
+    val isCreatingChat by discoveryVm.isCreatingChat.collectAsStateWithLifecycle()
+    val creationError by discoveryVm.creationError.collectAsStateWithLifecycle()
+
+    val visibleIncomingCallConversation = incomingCallConversation?.takeUnless { conv ->
+        currentUser.hasBlocked(conv.activeCallCallerId) ||
+            currentUser.hasBlocked(conv.directPartnerUid(uid))
+    }
+
+    val blockedUserNames = remember(currentUser.blockedUids, rawConversations, contactsState) {
+        val contactMap = (contactsState as? UiState.Success)?.data
+            ?.associate { it.contactUid to it.name }
+            .orEmpty()
+        val memberMap = buildMap<String, String> {
+            rawConversations.forEach { conv ->
+                conv.memberNames.forEach { (mUid, mName) ->
+                    if (mName.isNotBlank()) put(mUid, mName)
+                }
+            }
+        }
+        currentUser.blockedUids.associateWith { blockedUid ->
+            contactMap[blockedUid] ?: memberMap[blockedUid] ?: ""
+        }
+    }
+
+    var showChooserSheet by remember { mutableStateOf(false) }
+    var showFindFriendsSheet by remember { mutableStateOf(false) }
+    var showCreateGroupSheet by remember { mutableStateOf(false) }
+    var showInviteSheet by remember { mutableStateOf(false) }
+
+    // Notification permission + foreground/background state
+    var notificationsEnabled by remember {
+        mutableStateOf(FaizoNotificationHelper.hasNotificationPermission(context))
+    }
+    val checkFullScreenIntentAllowed: () -> Boolean = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+        } else {
+            true
+        }
+    }
+    var fullScreenIntentAllowed by remember {
+        mutableStateOf(checkFullScreenIntentAllowed())
+    }
+    var hasPromptedNotifications by rememberSaveable { mutableStateOf(false) }
+    var isAppForeground by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
+    }
+
+    val requestNotificationsOrOpenSettings: () -> Unit = {
+        val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !runtimeGranted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            val settingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            runCatching { context.startActivity(settingsIntent) }
+        }
+    }
+
+    val openFullScreenIntentSettings: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fsiIntent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            runCatching { context.startActivity(fsiIntent) }.onFailure {
+                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                }
+                runCatching { context.startActivity(fallback) }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        FaizoNotificationHelper.ensureChannels(context.applicationContext)
+        notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
+        fullScreenIntentAllowed = checkFullScreenIntentAllowed()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !notificationsEnabled &&
+            !hasPromptedNotifications
+        ) {
+            hasPromptedNotifications = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> isAppForeground = true
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppForeground = true
+                    notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
+                    fullScreenIntentAllowed = checkFullScreenIntentAllowed()
+                }
+                Lifecycle.Event.ON_STOP -> isAppForeground = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Handle deep links from notifications
+    LaunchedEffect(deepLinkConversationId, deepLinkAutoAcceptCallId) {
+        val targetId = deepLinkConversationId
+        if (!targetId.isNullOrBlank()) {
+            navController.navigate(
+                chatDetailRoute(
+                    conversationId = targetId,
+                    autoAcceptCallId = deepLinkAutoAcceptCallId,
+                )
+            ) {
+                launchSingleTop = true
+            }
+            onDeepLinkConsumed()
+        }
+    }
+
+    // Global incoming call ringtone + OS call notification
+    val globalRingtoneController = remember(context) {
+        VoiceCallAudioController(context.applicationContext)
+    }
+    var lastNotifiedCallId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(visibleIncomingCallConversation, deepLinkAutoAcceptCallId) {
+        onCallLockScreenStateChange(
+            visibleIncomingCallConversation != null || !deepLinkAutoAcceptCallId.isNullOrBlank()
+        )
+    }
+
+    LaunchedEffect(visibleIncomingCallConversation, activeChatConversationId, isAppForeground, appLanguage) {
+        val incoming = visibleIncomingCallConversation
+        val callId = incoming?.activeCallId
+        val isBangla = appLanguage == AppLanguage.BANGLA
+        if (incoming != null && !callId.isNullOrBlank()) {
+            if (activeChatConversationId != incoming.id) {
+                globalRingtoneController.startIncomingRingtone()
+            } else {
+                globalRingtoneController.stopRingtone()
+            }
+
+            if (callId != lastNotifiedCallId &&
+                (!isAppForeground || activeChatConversationId != incoming.id)
+            ) {
+                lastNotifiedCallId = callId
+                FaizoNotificationHelper.showIncomingCallNotification(
+                    context = context.applicationContext,
+                    conversationId = incoming.id,
+                    callId = callId,
+                    callerName = incoming.activeCallCallerName.orEmpty().ifBlank { incoming.displayTitle(uid, isBangla) },
+                    isVideo = incoming.hasIncomingVideoCall(),
+                    isBangla = isBangla,
+                )
+            }
+        } else {
+            globalRingtoneController.stopRingtone()
+            lastNotifiedCallId?.let { previousCallId ->
+                FaizoNotificationHelper.cancelCallNotification(context.applicationContext, previousCallId)
+            }
+            lastNotifiedCallId = null
+        }
+    }
+
+    DisposableEffect(globalRingtoneController) {
+        onDispose {
+            globalRingtoneController.stopRingtone()
+        }
+    }
+
+    // Live OS message notifications when new messages arrive for another conversation or in background
+    val seenMessageTimestamps = remember(uid) { mutableMapOf<String, Long>() }
+    var hasSeededConversations by remember(uid) { mutableStateOf(false) }
+
+    LaunchedEffect(rawConversations, currentUser.blockedUids, activeChatConversationId, isAppForeground, appLanguage) {
+        if (!hasSeededConversations) {
+            if (rawConversations.isNotEmpty()) {
+                rawConversations.forEach { conv ->
+                    val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
+                    seenMessageTimestamps[conv.id] = ts
+                }
+                hasSeededConversations = true
+            }
+            return@LaunchedEffect
+        }
+
+        val isBangla = appLanguage == AppLanguage.BANGLA
+        rawConversations.forEach { conv ->
+            val msgTime = conv.lastMessageAt?.toDate()?.time ?: 0L
+            val previousTime = seenMessageTimestamps[conv.id] ?: 0L
+            if (msgTime > previousTime) {
+                seenMessageTimestamps[conv.id] = msgTime
+                val isBlockedSender = currentUser.hasBlocked(conv.lastMessageSenderId) ||
+                    (!conv.isGroup() && currentUser.hasBlocked(conv.directPartnerUid(uid)))
+                if (shouldNotifyInAppMessage(
+                        conversation = conv,
+                        currentUserId = uid,
+                        isAppForeground = isAppForeground,
+                        activeChatConversationId = activeChatConversationId,
+                        isBlockedSender = isBlockedSender,
+                    )
+                ) {
+                    val senderFirst = conv.memberNames[conv.lastMessageSenderId]
+                        ?.trim()
+                        ?.substringBefore(" ")
+                        .orEmpty()
+                    val preview = if (conv.isGroup() && senderFirst.isNotBlank()) {
+                        "$senderFirst: ${conv.lastMessageText}"
+                    } else {
+                        conv.lastMessageText
+                    }
+                    FaizoNotificationHelper.showMessageNotification(
+                        context = context.applicationContext,
+                        conversationId = conv.id,
+                        title = conv.displayTitle(uid, isBangla),
+                        previewText = preview,
+                        isBangla = isBangla,
+                    )
+                }
+            }
+        }
+    }
+
+    val openConversation: (String) -> Unit = { convId ->
+        navController.navigate(chatDetailRoute(convId))
+    }
+
+    val openConversationMessage: (String, String) -> Unit = { convId, msgId ->
+        navController.navigate(chatDetailRoute(convId, highlightMessageId = msgId))
+    }
+
+    val isTopLevelRoute = currentRoute == ROUTE_HOME || currentRoute == ROUTE_CHATS || currentRoute == ROUTE_PROFILE
+
+    val navigateTopTab: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideScreen = maxWidth >= 840.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (isWideScreen && isTopLevelRoute) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxHeight(),
+                ) {
+                    Spacer(Modifier.height(16.dp))
+                    NavigationRailItem(
+                        selected = currentRoute == ROUTE_HOME,
+                        onClick = { navigateTopTab(ROUTE_HOME) },
+                        icon = {
+                            Icon(
+                                if (currentRoute == ROUTE_HOME) Icons.Filled.Home else Icons.Outlined.Home,
+                                contentDescription = strings.tabHome,
+                            )
+                        },
+                        label = { Text(strings.tabHome) },
+                        modifier = Modifier.testTag("tab_home"),
+                    )
+                    NavigationRailItem(
+                        selected = currentRoute == ROUTE_CHATS,
+                        onClick = { navigateTopTab(ROUTE_CHATS) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (totalUnread > 0) {
+                                        Badge { Text(if (totalUnread > 99) "99+" else totalUnread.toString()) }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    if (currentRoute == ROUTE_CHATS) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                                    contentDescription = strings.tabChats,
+                                )
+                            }
+                        },
+                        label = { Text(strings.tabChats) },
+                        modifier = Modifier.testTag("tab_chats"),
+                    )
+                    NavigationRailItem(
+                        selected = currentRoute == ROUTE_PROFILE,
+                        onClick = { navigateTopTab(ROUTE_PROFILE) },
+                        icon = {
+                            Icon(
+                                if (currentRoute == ROUTE_PROFILE) Icons.Filled.Person else Icons.Outlined.Person,
+                                contentDescription = strings.tabProfile,
+                            )
+                        },
+                        label = { Text(strings.tabProfile) },
+                        modifier = Modifier.testTag("tab_profile"),
+                    )
+                }
+            }
+
+            val appContext = LocalContext.current.applicationContext
+            val connectivityObserver = remember(appContext) { NetworkConnectivityObserver(appContext) }
+            DisposableEffect(connectivityObserver) {
+                connectivityObserver.start()
+                onDispose { connectivityObserver.stop() }
+            }
+            val isOnline by connectivityObserver.isOnline.collectAsStateWithLifecycle()
+
+            Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                topBar = {
+                    if (isTopLevelRoute) {
+                        Column {
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                ),
+                                title = {
+                                    val headerTitle = when (currentRoute) {
+                                        ROUTE_HOME -> strings.appTitle
+                                        ROUTE_CHATS -> strings.tabChats
+                                        ROUTE_PROFILE -> strings.tabProfile
+                                        else -> strings.appTitle
+                                    }
+                                    Text(
+                                        text = headerTitle,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                },
+                            )
+                            OfflineConnectivityBanner(isOnline = isOnline)
+                        }
+                    }
+                },
+                bottomBar = {
+                    if (!isWideScreen && isTopLevelRoute) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 3.dp,
+                        ) {
+                            NavigationBarItem(
+                                selected = currentRoute == ROUTE_HOME,
+                                onClick = { navigateTopTab(ROUTE_HOME) },
+                                icon = {
+                                    Icon(
+                                        if (currentRoute == ROUTE_HOME) Icons.Filled.Home else Icons.Outlined.Home,
+                                        contentDescription = strings.tabHome,
+                                    )
+                                },
+                                label = { Text(strings.tabHome) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                ),
+                                modifier = Modifier.testTag("tab_home"),
+                            )
+                            NavigationBarItem(
+                                selected = currentRoute == ROUTE_CHATS,
+                                onClick = { navigateTopTab(ROUTE_CHATS) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (totalUnread > 0) {
+                                                Badge(
+                                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                                                ) {
+                                                    Text(if (totalUnread > 99) "99+" else totalUnread.toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            if (currentRoute == ROUTE_CHATS) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                                            contentDescription = strings.tabChats,
+                                        )
+                                    }
+                                },
+                                label = { Text(strings.tabChats) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                ),
+                                modifier = Modifier.testTag("tab_chats"),
+                            )
+                            NavigationBarItem(
+                                selected = currentRoute == ROUTE_PROFILE,
+                                onClick = { navigateTopTab(ROUTE_PROFILE) },
+                                icon = {
+                                    Icon(
+                                        if (currentRoute == ROUTE_PROFILE) Icons.Filled.Person else Icons.Outlined.Person,
+                                        contentDescription = strings.tabProfile,
+                                    )
+                                },
+                                label = { Text(strings.tabProfile) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                ),
+                                modifier = Modifier.testTag("tab_profile"),
+                            )
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                NavHost(
+                    navController = navController,
+                    startDestination = ROUTE_HOME,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    composable(ROUTE_HOME) {
+                        HomeScreen(
+                            user = currentUser,
+                            unreadCount = totalUnread,
+                            onOpenGroupChats = { showCreateGroupSheet = true },
+                            onOpenFindFriends = { showFindFriendsSheet = true },
+                            onOpenInviteOthers = { showInviteSheet = true },
+                            onOpenChatsTab = { navigateTopTab(ROUTE_CHATS) },
+                        )
+                    }
+
+                    composable(ROUTE_CHATS) {
+                        ChatListScreen(
+                            viewModel = chatsVm,
+                            currentUserId = uid,
+                            onConversationClick = openConversation,
+                            onSearchMessageClick = openConversationMessage,
+                            onNewChatClick = { showChooserSheet = true },
+                            onFindFriendsClick = { showFindFriendsSheet = true },
+                            onCreateGroupClick = { showCreateGroupSheet = true },
+                        )
+                    }
+
+                    composable(ROUTE_PROFILE) {
+                        ProfileScreen(
+                            user = currentUser,
+                            themeMode = themeMode,
+                            appLanguage = appLanguage,
+                            notificationsEnabled = notificationsEnabled,
+                            fullScreenIntentAllowed = fullScreenIntentAllowed,
+                            isSavingProfile = isSavingProfile,
+                            isDeletingAccount = isDeletingAccount,
+                            requiresRecentLoginForDelete = requiresRecentLoginForDelete,
+                            profileMessage = profileMessage,
+                            blockedUserNames = blockedUserNames,
+                            onThemeModeChange = onThemeModeChange,
+                            onAppLanguageChange = onAppLanguageChange,
+                            onRequestNotificationPermission = requestNotificationsOrOpenSettings,
+                            onRequestFullScreenIntentPermission = openFullScreenIntentSettings,
+                            onUpdateAvatar = onUpdateAvatar,
+                            onRemoveAvatar = onRemoveAvatar,
+                            onUnblockUser = { targetUid -> onSetUserBlocked(targetUid, false) },
+                            onSaveProfileEdits = onSaveProfileEdits,
+                            onSaveBio = onSaveBio,
+                            onToggleOnlinePrivacy = onToggleOnlinePrivacy,
+                            onDismissProfileMessage = onDismissProfileMessage,
+                            onLogoutClick = onLogoutClick,
+                            onDeleteAccountClick = onDeleteAccountClick,
+                            onDismissRecentLoginPrompt = onDismissRecentLoginPrompt,
+                        )
+                    }
+
+                    composable(
+                        route = ROUTE_CHAT_DETAIL,
+                        arguments = listOf(
+                            navArgument("conversationId") { type = NavType.StringType },
+                            navArgument("highlightMessageId") {
+                                type = NavType.StringType
+                                nullable = true
+                                defaultValue = null
+                            },
+                            navArgument("autoAcceptCallId") {
+                                type = NavType.StringType
+                                nullable = true
+                                defaultValue = null
+                            },
+                        ),
+                    ) { entry ->
+                        val conversationId = entry.arguments?.getString("conversationId").orEmpty()
+                        val highlightMessageId = entry.arguments?.getString("highlightMessageId")
+                        val autoAcceptCallId = entry.arguments?.getString("autoAcceptCallId")
+                        val detailVm: ChatDetailViewModel = viewModel(
+                            key = "chat_detail_${uid}_$conversationId",
+                            factory = viewModelFactory {
+                                initializer {
+                                    val app = checkNotNull(this[APPLICATION_KEY])
+                                    val db = FirebaseFirestore.getInstance(
+                                        app.getString(R.string.firestore_database_id)
+                                    )
+                                    ChatDetailViewModel(
+                                        repository = FaizoRepository(db),
+                                        aiHelper = AiChatHelperRepository(),
+                                        conversationId = conversationId,
+                                        currentUserId = uid,
+                                        appContext = app.applicationContext,
+                                    )
+                                }
+                            },
+                        )
+                        ChatScreen(
+                            viewModel = detailVm,
+                            currentUser = currentUser,
+                            allConversations = rawConversations,
+                            quietFocusEnabled = quietFocusEnabled,
+                            initialHighlightMessageId = highlightMessageId,
+                            autoAcceptCallId = autoAcceptCallId,
+                            onToggleQuietFocus = onToggleQuietFocus,
+                            onSetUserBlocked = onSetUserBlocked,
+                            onNavigateBack = { navController.popBackStack() },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Global incoming voice / video call banner visible across Home, Chats, Profile, and other chats
+        val incoming = visibleIncomingCallConversation
+        if (incoming != null && activeChatConversationId != incoming.id) {
+            val isBangla = appLanguage == AppLanguage.BANGLA
+            GlobalIncomingCallOverlay(
+                callerName = incoming.activeCallCallerName.orEmpty().ifBlank { incoming.displayTitle(uid, isBangla) },
+                conversationTitle = incoming.displayTitle(uid, isBangla),
+                isVideo = incoming.hasIncomingVideoCall(),
+                onAccept = {
+                    globalRingtoneController.stopRingtone()
+                    onRequestUnlockForCall()
+                    val callId = incoming.activeCallId
+                    if (!callId.isNullOrBlank()) {
+                        FaizoNotificationHelper.cancelCallNotification(context.applicationContext, callId)
+                    }
+                    navController.navigate(
+                        chatDetailRoute(
+                            conversationId = incoming.id,
+                            autoAcceptCallId = callId,
+                        )
+                    ) {
+                        launchSingleTop = true
+                    }
+                },
+                onDecline = {
+                    globalRingtoneController.stopRingtone()
+                    incoming.activeCallId?.let { callId ->
+                        FaizoNotificationHelper.cancelCallNotification(context.applicationContext, callId)
+                    }
+                    chatsVm.declineIncomingCall(incoming, currentUser.name)
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding(),
+            )
+        }
+    }
+
+    if (showChooserSheet) {
+        NewChatChooserSheet(
+            onDismiss = { showChooserSheet = false },
+            onSelectFindFriends = { showFindFriendsSheet = true },
+            onSelectCreateGroup = { showCreateGroupSheet = true },
+        )
+    }
+
+    if (showFindFriendsSheet) {
+        FindFriendsSheet(
+            currentUser = currentUser,
+            searchQuery = friendSearchQuery,
+            lookupState = lookupState,
+            contactsState = contactsState,
+            isCreatingChat = isCreatingChat,
+            creationError = creationError,
+            onQueryChange = discoveryVm::updateSearchQuery,
+            onSearchClick = discoveryVm::searchFriend,
+            onStartChatWithFound = {
+                val found = (lookupState as? FriendLookupState.Found)?.user
+                if (found != null) {
+                    discoveryVm.startDirectChat(currentUser, found) { convId ->
+                        showFindFriendsSheet = false
+                        openConversation(convId)
+                    }
+                }
+            },
+            onStartChatWithContact = { contact ->
+                discoveryVm.startDirectChatFromContact(currentUser, contact) { convId ->
+                    showFindFriendsSheet = false
+                    openConversation(convId)
+                }
+            },
+            onRemoveContact = { contact ->
+                discoveryVm.removeSavedContact(contact.contactUid)
+            },
+            onDismiss = {
+                discoveryVm.resetCreationError()
+                showFindFriendsSheet = false
+            },
+        )
+    }
+
+    if (showCreateGroupSheet) {
+        CreateGroupSheet(
+            contactsState = contactsState,
+            isCreating = isCreatingChat,
+            errorMessage = creationError,
+            onCreateGroup = { title, selected ->
+                discoveryVm.createGroupChat(currentUser, title, selected) { convId ->
+                    showCreateGroupSheet = false
+                    openConversation(convId)
+                }
+            },
+            onOpenFindFriendsFirst = { showFindFriendsSheet = true },
+            onDismiss = {
+                discoveryVm.resetCreationError()
+                showCreateGroupSheet = false
+            },
+        )
+    }
+
+    if (showInviteSheet) {
+        InviteOthersSheet(
+            user = currentUser,
+            onDismiss = { showInviteSheet = false },
+        )
+    }
+}

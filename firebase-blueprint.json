@@ -1,0 +1,663 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated FaizoWorld user profile storing Bangladeshi phone identity, avatar, blocked list, and display preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "name": {
+          "type": "string",
+          "description": "User display name (1 to 50 characters)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified account email address."
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Bangladeshi mobile number in +8801XXXXXXXXX format."
+        },
+        "avatarColorIndex": {
+          "type": "integer",
+          "description": "Deterministic avatar palette index (0 to 7)."
+        },
+        "avatarData": {
+          "type": "string",
+          "description": "Optional compressed JPEG Base64 avatar thumbnail or HTTPS Firebase Storage download URL."
+        },
+        "blockedUids": {
+          "type": "array",
+          "description": "Optional list of UIDs blocked by this user."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Optional short status/bio text (up to 140 characters)."
+        },
+        "showOnlineStatus": {
+          "type": "boolean",
+          "description": "Whether the user shares real-time online and last-seen status."
+        },
+        "phoneVerified": {
+          "type": "boolean",
+          "description": "Whether the user completed phone profile setup."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["uid", "name", "email", "phoneNumber", "avatarColorIndex", "phoneVerified", "createdAt", "updatedAt"]
+    },
+    "UserDevice": {
+      "title": "UserDevice",
+      "description": "Owner-only FCM device push notification registration record.",
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "description": "Firebase Cloud Messaging registration token."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android"],
+          "description": "Client platform identifier."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of token sync."
+        }
+      },
+      "required": ["token", "platform", "updatedAt"]
+    },
+    "UserLookup": {
+      "title": "UserLookup",
+      "description": "Privacy-safe non-listable index for finding friends by normalized phone number or hashed email.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Target user UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Target user display name."
+        },
+        "phoneHint": {
+          "type": "string",
+          "description": "Masked phone suffix hint (e.g. +880••••5678)."
+        },
+        "avatarColorIndex": {
+          "type": "integer",
+          "description": "Avatar color index (0 to 7)."
+        },
+        "avatarData": {
+          "type": "string",
+          "description": "Optional compressed JPEG Base64 avatar thumbnail or HTTPS Firebase Storage URL."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Optional short bio/status shown in friend discovery."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["uid", "name", "phoneHint", "avatarColorIndex", "createdAt", "updatedAt"]
+    },
+    "Contact": {
+      "title": "Contact",
+      "description": "Saved friend contact under a user's private contacts subcollection.",
+      "type": "object",
+      "properties": {
+        "contactUid": {
+          "type": "string",
+          "description": "Friend UID matching document ID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Friend display name."
+        },
+        "phoneHint": {
+          "type": "string",
+          "description": "Masked phone hint for display."
+        },
+        "avatarColorIndex": {
+          "type": "integer",
+          "description": "Avatar color index (0 to 7)."
+        },
+        "avatarData": {
+          "type": "string",
+          "description": "Optional friend avatar thumbnail or URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["contactUid", "name", "phoneHint", "avatarColorIndex", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "1-on-1 direct or multi-user group chat metadata, avatars, seen watermarks, archive flags, mood theme, context thread anchor, and call summary.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["direct", "group"],
+          "description": "Conversation type."
+        },
+        "title": {
+          "type": "string",
+          "description": "Group name for group chats; empty string for direct chats."
+        },
+        "groupAvatarData": {
+          "type": "string",
+          "description": "Optional group avatar thumbnail or URL."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of participant UIDs (2 to 25 members)."
+        },
+        "memberNames": {
+          "type": "object",
+          "description": "Map of participant UID to display name."
+        },
+        "memberColorIndices": {
+          "type": "object",
+          "description": "Map of participant UID to avatar color index."
+        },
+        "memberAvatarData": {
+          "type": "object",
+          "description": "Optional map of participant UID to avatar thumbnail or URL."
+        },
+        "lastMessageText": {
+          "type": "string",
+          "description": "Preview of the most recent message."
+        },
+        "lastMessageSenderId": {
+          "type": "string",
+          "description": "UID of the sender of the most recent message."
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest message activity."
+        },
+        "unreadCounts": {
+          "type": "object",
+          "description": "Map of participant UID to unread message count."
+        },
+        "lastReadAt": {
+          "type": "object",
+          "description": "Optional map of participant UID to server timestamp of when they last read messages."
+        },
+        "archivedBy": {
+          "type": "object",
+          "description": "Optional map of participant UID to boolean indicating if they archived this chat."
+        },
+        "mutedBy": {
+          "type": "object",
+          "description": "Optional map of participant UID to boolean indicating if they muted notifications for this chat."
+        },
+        "clearedAt": {
+          "type": "object",
+          "description": "Optional map of participant UID to timestamp before which messages are hidden for that user."
+        },
+        "typingUpdatedAt": {
+          "type": "object",
+          "description": "Optional map of participant UID to server timestamp indicating when they were last actively typing."
+        },
+        "moodTheme": {
+          "type": "string",
+          "enum": ["indigo_sky", "dhaka_sunset", "emerald_tea", "lavender_calm", "midnight_focus"],
+          "description": "Optional mood-adaptive palette key shared by participants."
+        },
+        "anchorMessageId": {
+          "type": "string",
+          "description": "Optional pinned context thread anchor message ID."
+        },
+        "anchorText": {
+          "type": "string",
+          "description": "Optional pinned context thread anchor snippet."
+        },
+        "anchorAuthorName": {
+          "type": "string",
+          "description": "Optional author name for pinned context thread anchor."
+        },
+        "activeCallId": {
+          "type": "string",
+          "description": "Optional ID of an active voice or video call for app-wide ringing alerts."
+        },
+        "activeCallCallerId": {
+          "type": "string",
+          "description": "Optional UID of the user who started the active call."
+        },
+        "activeCallCallerName": {
+          "type": "string",
+          "description": "Optional display name of the active call initiator."
+        },
+        "activeCallStatus": {
+          "type": "string",
+          "enum": ["ringing", "connected"],
+          "description": "Optional active call state for app-wide incoming call detection."
+        },
+        "activeCallType": {
+          "type": "string",
+          "enum": ["audio", "video"],
+          "description": "Optional active call media mode."
+        },
+        "activeCallUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when active call state updated."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of conversation creator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when conversation was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when conversation was updated."
+        }
+      },
+      "required": [
+        "type",
+        "title",
+        "memberUids",
+        "memberNames",
+        "memberColorIndices",
+        "lastMessageText",
+        "lastMessageSenderId",
+        "lastMessageAt",
+        "unreadCounts",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Chat message supporting text, edits, forwarding, photos, voice notes, context reply anchors, and auto-fading temporary notes.",
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "Parent conversation ID."
+        },
+        "senderId": {
+          "type": "string",
+          "description": "Sender UID."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Sender display name at send time."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text body or media caption/summary (1 to 1000 characters)."
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log"],
+          "description": "Optional message type (defaults to text)."
+        },
+        "mediaData": {
+          "type": "string",
+          "description": "Optional compact Base64 payload or Firebase Storage URL for shared photos, voice notes, videos, or documents."
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Optional original file name for document or video attachments."
+        },
+        "fileSizeBytes": {
+          "type": "integer",
+          "description": "Optional attachment size in bytes."
+        },
+        "mediaDurationSec": {
+          "type": "integer",
+          "description": "Optional voice note or call duration in seconds."
+        },
+        "replyToMessageId": {
+          "type": "string",
+          "description": "Optional referenced message ID for context thread anchoring."
+        },
+        "replyToSenderName": {
+          "type": "string",
+          "description": "Optional sender name of anchored reply message."
+        },
+        "replyToSnippet": {
+          "type": "string",
+          "description": "Optional snippet of anchored reply message."
+        },
+        "forwardedFromName": {
+          "type": "string",
+          "description": "Optional original sender name if forwarded."
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when message was edited by its sender."
+        },
+        "ttlSeconds": {
+          "type": "integer",
+          "description": "Optional auto-fade lifetime in seconds for temporary focus notes."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized participant UIDs for zero-lookup security evaluation."
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Map of participant UID to emoji reaction."
+        },
+        "starredBy": {
+          "type": "object",
+          "description": "Optional map of participant UID to boolean indicating personally starred messages."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was sent."
+        }
+      },
+      "required": ["conversationId", "senderId", "senderName", "text", "memberUids", "reactions", "createdAt"]
+    },
+    "VoiceCall": {
+      "title": "VoiceCall",
+      "description": "Real-time WebRTC audio or video call signaling document inside a conversation.",
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "Parent conversation ID."
+        },
+        "callerId": {
+          "type": "string",
+          "description": "UID of the user who initiated the call."
+        },
+        "callerName": {
+          "type": "string",
+          "description": "Display name of caller."
+        },
+        "calleeId": {
+          "type": "string",
+          "description": "Optional UID of the peer who accepted the call."
+        },
+        "callType": {
+          "type": "string",
+          "enum": ["audio", "video"],
+          "description": "Optional call media mode (defaults to audio)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "connected", "ended", "declined", "missed"],
+          "description": "Current real-time call state."
+        },
+        "offerSdp": {
+          "type": "string",
+          "description": "Optional WebRTC SDP offer created by caller."
+        },
+        "answerSdp": {
+          "type": "string",
+          "description": "Optional WebRTC SDP answer created by callee."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized participant UIDs."
+        },
+        "joinedUids": {
+          "type": "array",
+          "description": "Active joined UIDs in a call (capped at 4 for group mesh audio)."
+        },
+        "mutedUids": {
+          "type": "array",
+          "description": "Participant UIDs currently muted in the call."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Elapsed call duration in seconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when call was initiated."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when call state last updated."
+        }
+      },
+      "required": ["conversationId", "callerId", "callerName", "status", "memberUids", "mutedUids", "durationSec", "createdAt", "updatedAt"]
+    },
+    "CallCandidate": {
+      "title": "CallCandidate",
+      "description": "WebRTC ICE candidate exchanged between call participants.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "description": "UID of candidate sender."
+        },
+        "targetUid": {
+          "type": "string",
+          "description": "Optional recipient peer UID for multi-peer group mesh calls."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["offer", "answer"],
+          "description": "Whether candidate belongs to caller (offer) or callee (answer)."
+        },
+        "sdpMid": {
+          "type": "string",
+          "description": "WebRTC SDP media ID."
+        },
+        "sdpMLineIndex": {
+          "type": "integer",
+          "description": "WebRTC SDP m-line index."
+        },
+        "candidate": {
+          "type": "string",
+          "description": "ICE candidate SDP string."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized participant UIDs for zero-lookup rule validation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when candidate was gathered."
+        }
+      },
+      "required": ["senderId", "role", "sdpMid", "sdpMLineIndex", "candidate", "memberUids", "createdAt"]
+    },
+    "CallMeshSignal": {
+      "title": "CallMeshSignal",
+      "description": "Per-pair WebRTC SDP offer/answer signal for up to 4-person group mesh audio calls.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "description": "Sender participant UID."
+        },
+        "toUid": {
+          "type": "string",
+          "description": "Target participant UID."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["offer", "answer"],
+          "description": "SDP signal type."
+        },
+        "sdp": {
+          "type": "string",
+          "description": "WebRTC SDP payload."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized conversation participant UIDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when signal was emitted."
+        }
+      },
+      "required": ["fromUid", "toUid", "type", "sdp", "memberUids", "createdAt"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "Write-only user or message abuse report submitted for Google Play UGC moderation.",
+      "type": "object",
+      "properties": {
+        "reporterUid": {
+          "type": "string",
+          "description": "UID of the signed-in user submitting the report."
+        },
+        "targetUid": {
+          "type": "string",
+          "description": "UID of the reported user."
+        },
+        "conversationId": {
+          "type": "string",
+          "description": "Optional conversation ID where the abuse occurred."
+        },
+        "messageId": {
+          "type": "string",
+          "description": "Optional reported message ID."
+        },
+        "messageSnippet": {
+          "type": "string",
+          "description": "Optional excerpt of the reported message."
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["spam", "harassment", "inappropriate", "impersonation", "other"],
+          "description": "Report category."
+        },
+        "details": {
+          "type": "string",
+          "description": "Optional user description up to 300 characters."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["submitted"],
+          "description": "Initial moderation queue status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when report was submitted."
+        }
+      },
+      "required": ["reporterUid", "targetUid", "reason", "status", "createdAt"]
+    },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Privacy-safe real-time online/offline and last-active status for a FaizoWorld user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "User UID matching the document ID."
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Whether the user session is currently active in foreground."
+        },
+        "showOnlineStatus": {
+          "type": "boolean",
+          "description": "Optional privacy preference indicating whether online and last-seen status are shared."
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest foreground heartbeat or offline transition."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when presence document last updated."
+        }
+      },
+      "required": ["uid", "online", "lastActiveAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Owner-only user profiles."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDevice" },
+      "description": "Owner-only FCM device tokens."
+    },
+    "/userLookups/{lookupId}": {
+      "schema": { "$ref": "#/entities/UserLookup" },
+      "description": "Exact-key friend lookup records (get-only, list forbidden)."
+    },
+    "/users/{userId}/contacts/{contactUid}": {
+      "schema": { "$ref": "#/entities/Contact" },
+      "description": "User's saved friends list."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct and group chat conversations."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Real-time messages, photos, voice notes, and temporary notes within a conversation."
+    },
+    "/conversations/{conversationId}/calls/{callId}": {
+      "schema": { "$ref": "#/entities/VoiceCall" },
+      "description": "Real-time WebRTC audio and video call signaling sessions within a conversation."
+    },
+    "/conversations/{conversationId}/calls/{callId}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/CallCandidate" },
+      "description": "Real-time WebRTC ICE candidates for a call session."
+    },
+    "/conversations/{conversationId}/calls/{callId}/meshSignals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallMeshSignal" },
+      "description": "Per-peer SDP offer and answer signals for multi-party group mesh calls."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/UserPresence" },
+      "description": "Non-PII real-time online/offline presence indicators (get-only, list forbidden)."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "Write-only user & message abuse moderation reports."
+    }
+  }
+}

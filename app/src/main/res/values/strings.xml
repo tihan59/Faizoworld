@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">FaizoWorld</string>
+    <string name="tagline">Secure, joyful messaging for Bangladesh</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_chats">Chats</string>
+    <string name="tab_profile">Profile</string>
+    <string name="empty_chats_title">No Chats Yet</string>
+    <string name="empty_chats_subtitle">Your conversations will appear here.</string>
+    <string name="about_faizoworld_title">About FaizoWorld</string>
+    <string name="about_faizoworld_body">FaizoWorld is crafted for Bangladesh—bringing friends, families, and communities together with fast real-time conversations, +880 phone identity, privacy-first contact discovery, and seamless Bangla-English AI assistance.</string>
+    <string name="invite_share_text">Join me on FaizoWorld! Let\'s chat securely with fast group conversations and Bangla-English AI translation. Search my +880 number or email once you sign in.</string>
+    <string name="developer_credit_prefix">Developed by</string>
+    <string name="developer_brand_name">ZenthioniX</string>
+    <string name="splash_powered_caption">Faizoworld Powered by ZenthioniX</string>
+</resources>

@@ -1,0 +1,57 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasIncomingOwnerUid() {
+      return request.resource != null &&
+             request.resource.metadata != null &&
+             request.resource.metadata.ownerUid == request.auth.uid;
+    }
+
+    function isExistingOwner() {
+      return resource != null &&
+             resource.metadata != null &&
+             resource.metadata.ownerUid == request.auth.uid;
+    }
+
+    // User & group avatars (images up to 5 MB)
+    match /avatars/{fileName} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       hasIncomingOwnerUid() &&
+                       request.resource.size <= 5 * 1024 * 1024 &&
+                       request.resource.contentType.matches('image/.*');
+      allow update: if isSignedIn() &&
+                       isExistingOwner() &&
+                       hasIncomingOwnerUid() &&
+                       request.resource.size <= 5 * 1024 * 1024 &&
+                       request.resource.contentType.matches('image/.*');
+      allow delete: if isSignedIn() && isExistingOwner();
+    }
+
+    // Chat media: images, voice notes, videos, and PDF/document attachments (up to 25 MB)
+    match /chat_media/{mediaKind}/{conversationId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       mediaKind in ['images', 'voice', 'videos', 'files'] &&
+                       hasIncomingOwnerUid() &&
+                       request.resource.size <= 25 * 1024 * 1024;
+      allow update: if isSignedIn() &&
+                       mediaKind in ['images', 'voice', 'videos', 'files'] &&
+                       isExistingOwner() &&
+                       hasIncomingOwnerUid() &&
+                       request.resource.size <= 25 * 1024 * 1024;
+      allow delete: if isSignedIn() &&
+                       mediaKind in ['images', 'voice', 'videos', 'files'] &&
+                       isExistingOwner();
+    }
+  }
+}
