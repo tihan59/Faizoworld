@@ -52,7 +52,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddReaction
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
@@ -157,7 +156,6 @@ import com.example.data.model.UserProfile
 import com.example.ui.components.AnimatedTypingDots
 import com.example.ui.components.AudioRoutePickerSheet
 import com.example.ui.components.BanglishAssistPanel
-import com.example.ui.components.BilingualSmartReplyBar
 import com.example.ui.components.ChatMoodPalette
 import com.example.ui.components.FileDocumentMessageContent
 import com.example.ui.components.ForwardConversationPickerSheet
@@ -230,6 +228,7 @@ fun ChatScreen(
     val isCameraEnabled by viewModel.isCameraEnabled.collectAsStateWithLifecycle()
     val isFrontCamera by viewModel.isFrontCamera.collectAsStateWithLifecycle()
     val activeCallEglContext by viewModel.activeCallEglContext.collectAsStateWithLifecycle()
+    val isStartingCall by viewModel.isStartingCall.collectAsStateWithLifecycle()
     val connectedMeshPeerUids by viewModel.connectedMeshPeerUids.collectAsStateWithLifecycle()
     val savedContacts by viewModel.savedContacts.collectAsStateWithLifecycle()
     val isGroupSaving by viewModel.isGroupSaving.collectAsStateWithLifecycle()
@@ -242,8 +241,6 @@ fun ChatScreen(
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val translations by viewModel.translations.collectAsStateWithLifecycle()
     val translatingIds by viewModel.translatingIds.collectAsStateWithLifecycle()
-    val smartReplyState by viewModel.smartReplyState.collectAsStateWithLifecycle()
-    val smartReplyLanguageFilter by viewModel.smartReplyLanguageFilter.collectAsStateWithLifecycle()
     val banglishAssist by viewModel.banglishAssist.collectAsStateWithLifecycle()
     val isAssistingBanglish by viewModel.isAssistingBanglish.collectAsStateWithLifecycle()
     val isDetectingMood by viewModel.isDetectingMood.collectAsStateWithLifecycle()
@@ -333,6 +330,7 @@ fun ChatScreen(
     var pendingMediaCaption by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
     var copiedNoticeVisible by remember { mutableStateOf(false) }
     var showCallModal by remember { mutableStateOf(false) }
+    var minimizedCallId by remember { mutableStateOf<String?>(null) }
     var isSpeakerOn by remember { mutableStateOf(true) }
     var callElapsedSeconds by remember { mutableLongStateOf(0L) }
     var callMicLevel by remember { mutableFloatStateOf(0.1f) }
@@ -588,11 +586,13 @@ fun ChatScreen(
             autoAcceptedDone = true
             if (call.isVideoCall()) {
                 ensureCameraAndMicPermissions {
+                    minimizedCallId = null
                     viewModel.acceptVoiceCall(context, call)
                     showCallModal = true
                 }
             } else {
                 ensureMicPermission {
+                    minimizedCallId = null
                     viewModel.acceptVoiceCall(context, call)
                     showCallModal = true
                 }
@@ -641,6 +641,21 @@ fun ChatScreen(
         }
     }
 
+    // Sync call modal visibility without clobbering outgoing startVoiceCall before Firestore emits
+    LaunchedEffect(activeCall?.id, activeCall?.status, isStartingCall, minimizedCallId) {
+        val call = activeCall
+        if (call == null && !isStartingCall) {
+            minimizedCallId = null
+        }
+        showCallModal = shouldKeepOrOpenCallModal(
+            call = call,
+            currentUserId = currentUser.uid,
+            isStartingCall = isStartingCall,
+            currentlyShowing = showCallModal,
+            minimizedCallId = minimizedCallId,
+        )
+    }
+
     // Real-time WebRTC call audio routing & elapsed timer
     LaunchedEffect(activeCall?.id, activeCall?.status, activeCall?.joinedUids) {
         val call = activeCall
@@ -664,12 +679,11 @@ fun ChatScreen(
                     isIceConnected -> if ((callElapsedSeconds % 2L) == 0L) 0.55f else 0.35f
                     else -> 0.18f
                 }
-                delay(250L)
+                delay(1000L)
             }
         } else if (call == null) {
             callElapsedSeconds = 0L
             callAudioController.stopAudioSession()
-            showCallModal = false
         }
     }
 
@@ -680,6 +694,7 @@ fun ChatScreen(
             delay(35_000L)
             val latestCall = activeCall
             if (latestCall?.id == call.id && latestCall.isRinging()) {
+                minimizedCallId = null
                 showCallModal = false
                 viewModel.handleCallRingTimeout(latestCall, conversation, currentUser.name)
             }
@@ -723,24 +738,6 @@ fun ChatScreen(
         } else if (lastMessageId != null && lastMessageId != lastSeenBottomMsgId) {
             unreadBelowCount += 1
             lastSeenBottomMsgId = lastMessageId
-        }
-    }
-
-    LaunchedEffect(
-        conversation?.id,
-        lastMessageId,
-        visibleMessages.size,
-        conversation?.anchorMessageId,
-        conversation?.moodTheme,
-        quietFocusEnabled,
-        messagesState is UiState.Success,
-    ) {
-        if (conversation != null && messagesState is UiState.Success) {
-            viewModel.refreshSmartRepliesForActiveChat(
-                conversation = conversation,
-                messages = visibleMessages,
-                quietFocusEnabled = quietFocusEnabled,
-            )
         }
     }
 
@@ -1024,11 +1021,12 @@ fun ChatScreen(
                             IconButton(
                                 onClick = {
                                     ensureCameraAndMicPermissions {
+                                        minimizedCallId = null
                                         viewModel.startVoiceCall(context, conversation, currentUser.name, isVideo = true)
                                         showCallModal = true
                                     }
                                 },
-                                enabled = !isPeerBlocked && activeCall == null,
+                                enabled = !isPeerBlocked && activeCall == null && !isStartingCall,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("video_call_button"),
@@ -1045,12 +1043,13 @@ fun ChatScreen(
                             onClick = {
                                 if (conversation != null) {
                                     ensureMicPermission {
+                                        minimizedCallId = null
                                         viewModel.startVoiceCall(context, conversation, currentUser.name, isVideo = false)
                                         showCallModal = true
                                     }
                                 }
                             },
-                            enabled = conversation != null && !isPeerBlocked && activeCall == null,
+                            enabled = conversation != null && !isPeerBlocked && activeCall == null && !isStartingCall,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("voice_call_button"),
@@ -1091,31 +1090,6 @@ fun ChatScreen(
                                 contentDescription = strings.toggleQuietFocusDesc,
                                 tint = if (quietFocusEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-
-                        if (!quietFocusEnabled) {
-                            val isSmartReplyLoading = smartReplyState is UiState.Loading
-                            IconButton(
-                                onClick = { viewModel.generateSmartReplies(conversation, visibleMessages) },
-                                enabled = !isSmartReplyLoading && conversation != null,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("ai_smart_replies_button"),
-                            ) {
-                                if (isSmartReplyLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = moodPalette.accent,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Bolt,
-                                        contentDescription = strings.refreshSmartRepliesDesc,
-                                        tint = moodPalette.accent,
-                                    )
-                                }
-                            }
                         }
 
                         if (conversation != null) {
@@ -1356,19 +1330,25 @@ fun ChatScreen(
                         onAccept = {
                             if (call.isVideoCall()) {
                                 ensureCameraAndMicPermissions {
+                                    minimizedCallId = null
                                     viewModel.acceptVoiceCall(context, call)
                                     showCallModal = true
                                 }
                             } else {
                                 ensureMicPermission {
+                                    minimizedCallId = null
                                     viewModel.acceptVoiceCall(context, call)
                                     showCallModal = true
                                 }
                             }
                         },
                         onDecline = { viewModel.declineVoiceCall(call, conversation, currentUser.name) },
-                        onOpenCallModal = { showCallModal = true },
+                        onOpenCallModal = {
+                            minimizedCallId = null
+                            showCallModal = true
+                        },
                         onEndCall = {
+                            minimizedCallId = null
                             viewModel.endVoiceCall(call, conversation, currentUser.name, callElapsedSeconds)
                         },
                     )
@@ -1571,29 +1551,6 @@ fun ChatScreen(
                             tempTtlSeconds = tempNoteTtlSeconds,
                             onToggleTempNote = viewModel::setTempNoteSelected,
                             onSelectTtl = viewModel::setTempNoteTtlSeconds,
-                        )
-
-                        // Context-Aware English & Bangla Smart Replies at bottom of chat view
-                        BilingualSmartReplyBar(
-                            smartReplyState = smartReplyState,
-                            selectedLanguageFilter = smartReplyLanguageFilter,
-                            accentColor = moodPalette.accent,
-                            visible = !quietFocusEnabled && !isRecordingVoice && editingMessage == null,
-                            onSelectFilter = viewModel::setSmartReplyLanguageFilter,
-                            onSelectReply = { replyText ->
-                                if (conversation != null) {
-                                    viewModel.sendMessage(
-                                        conversation = conversation,
-                                        senderName = currentUser.name,
-                                        overrideText = replyText,
-                                    )
-                                }
-                            },
-                            onInsertDraft = viewModel::updateComposerText,
-                            onRefresh = {
-                                viewModel.generateSmartReplies(conversation, visibleMessages)
-                            },
-                            onDismiss = viewModel::dismissSmartReplies,
                         )
 
                         if (isRecordingVoice) {
@@ -2414,8 +2371,12 @@ fun ChatScreen(
                     isSpeakerOn = !isSpeakerOn
                     callAudioController.setSpeakerphone(isSpeakerOn)
                 },
-                onDismissMinimized = { showCallModal = false },
+                onDismissMinimized = {
+                    minimizedCallId = currentCall.id
+                    showCallModal = false
+                },
                 onEndCall = {
+                    minimizedCallId = null
                     showCallModal = false
                     viewModel.endVoiceCall(currentCall, conversation, currentUser.name, callElapsedSeconds)
                 },
@@ -2439,8 +2400,12 @@ fun ChatScreen(
                     isSpeakerOn = !isSpeakerOn
                     callAudioController.setSpeakerphone(isSpeakerOn)
                 },
-                onDismissMinimized = { showCallModal = false },
+                onDismissMinimized = {
+                    minimizedCallId = currentCall.id
+                    showCallModal = false
+                },
                 onEndCall = {
+                    minimizedCallId = null
                     showCallModal = false
                     viewModel.endVoiceCall(currentCall, conversation, currentUser.name, callElapsedSeconds)
                 },
@@ -2459,6 +2424,19 @@ fun ChatScreen(
             onDismiss = { showAudioRouteSheet = false },
         )
     }
+}
+
+internal fun shouldKeepOrOpenCallModal(
+    call: com.example.data.model.VoiceCallSession?,
+    currentUserId: String,
+    isStartingCall: Boolean,
+    currentlyShowing: Boolean,
+    minimizedCallId: String?,
+): Boolean {
+    if (call == null) return isStartingCall && currentlyShowing
+    if (minimizedCallId == call.id) return false
+    if (call.callerId == currentUserId || call.isConnected()) return true
+    return currentlyShowing
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)

@@ -19,6 +19,8 @@ import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 private const val MESH_TAG = "WebRtcMeshCall"
 
@@ -33,6 +35,12 @@ class WebRtcMeshCallClient(
     private val onSendIceCandidate: (targetUid: String, candidate: IceCandidate) -> Unit,
 ) {
     private val appContext = context.applicationContext
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "FaizoMeshWebRtcWorker").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var isDisposed = false
 
     private var audioDeviceModule: JavaAudioDeviceModule? = null
     private var factory: PeerConnectionFactory? = null
@@ -62,8 +70,18 @@ class WebRtcMeshCallClient(
     private val _callError = MutableStateFlow<String?>(null)
     val callError: StateFlow<String?> = _callError.asStateFlow()
 
-    @Synchronized
+    private fun runOnWorker(block: () -> Unit) {
+        if (isDisposed || executor.isShutdown) return
+        runCatching {
+            executor.execute {
+                if (isDisposed) return@execute
+                block()
+            }
+        }
+    }
+
     private fun ensureFactoryAndTrack(): Pair<PeerConnectionFactory, AudioTrack>? {
+        if (isDisposed) return null
         val existingFactory = factory
         val existingTrack = localAudioTrack
         if (existingFactory != null && existingTrack != null) {
@@ -103,69 +121,77 @@ class WebRtcMeshCallClient(
         }
     }
 
-    @Synchronized
     fun syncParticipants(joinedUids: List<String>) {
-        val targetPeers = filterEligibleMeshPeers(joinedUids, localUid)
-        val removed = peers.keys.filter { it !in targetPeers }
-        removed.forEach { remoteUid ->
-            peers.remove(remoteUid)?.pc?.let { pc ->
-                runCatching { pc.close() }
-                runCatching { pc.dispose() }
+        val snapshot = joinedUids.toList()
+        runOnWorker {
+            val targetPeers = filterEligibleMeshPeers(snapshot, localUid)
+            val removed = peers.keys.filter { it !in targetPeers }
+            removed.forEach { remoteUid ->
+                peers.remove(remoteUid)?.pc?.let { pc ->
+                    runCatching { pc.close() }
+                    runCatching { pc.dispose() }
+                }
+                peerStates.remove(remoteUid)
             }
-            peerStates.remove(remoteUid)
-        }
 
-        targetPeers.forEach { remoteUid ->
-            val session = getOrCreatePeerSession(remoteUid) ?: return@forEach
-            if (shouldInitiateOffer(localUid, remoteUid) && !session.offerSent) {
-                session.offerSent = true
-                createAndSendOffer(session)
+            targetPeers.forEach { remoteUid ->
+                val session = getOrCreatePeerSession(remoteUid) ?: return@forEach
+                if (shouldInitiateOffer(localUid, remoteUid) && !session.offerSent) {
+                    session.offerSent = true
+                    createAndSendOffer(session)
+                }
             }
+            recomputeCombinedState()
         }
-        recomputeCombinedState()
     }
 
-    @Synchronized
     fun handleRemoteSignal(fromUid: String, type: String, sdp: String) {
         if (fromUid == localUid || fromUid.isBlank() || sdp.isBlank()) return
-        val session = getOrCreatePeerSession(fromUid) ?: return
-        if (type == "offer") {
-            if (session.remoteOfferHandledSdp == sdp) return
-            session.remoteOfferHandledSdp = sdp
-            val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, sdp)
-            session.pc.setRemoteDescription(
-                object : SimpleSdpObserver() {
-                    override fun onSetSuccess() {
-                        flushPendingCandidates(session)
-                        createAndSendAnswer(session)
-                    }
+        runOnWorker {
+            val session = getOrCreatePeerSession(fromUid) ?: return@runOnWorker
+            if (type == "offer") {
+                if (session.remoteOfferHandledSdp == sdp) return@runOnWorker
+                session.remoteOfferHandledSdp = sdp
+                val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, sdp)
+                session.pc.setRemoteDescription(
+                    object : SimpleSdpObserver() {
+                        override fun onSetSuccess() {
+                            runOnWorker {
+                                val current = peers[fromUid] ?: return@runOnWorker
+                                flushPendingCandidates(current)
+                                createAndSendAnswer(current)
+                            }
+                        }
 
-                    override fun onSetFailure(error: String?) {
-                        Log.w(MESH_TAG, "Mesh remote offer error ($fromUid): $error")
-                    }
-                },
-                remoteOffer,
-            )
-        } else if (type == "answer") {
-            if (session.remoteAnswerHandledSdp == sdp || session.isRemoteDescriptionSet) return
-            session.remoteAnswerHandledSdp = sdp
-            val remoteAnswer = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-            session.pc.setRemoteDescription(
-                object : SimpleSdpObserver() {
-                    override fun onSetSuccess() {
-                        flushPendingCandidates(session)
-                    }
+                        override fun onSetFailure(error: String?) {
+                            Log.w(MESH_TAG, "Mesh remote offer error ($fromUid): $error")
+                        }
+                    },
+                    remoteOffer,
+                )
+            } else if (type == "answer") {
+                if (session.remoteAnswerHandledSdp == sdp || session.isRemoteDescriptionSet) return@runOnWorker
+                session.remoteAnswerHandledSdp = sdp
+                val remoteAnswer = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+                session.pc.setRemoteDescription(
+                    object : SimpleSdpObserver() {
+                        override fun onSetSuccess() {
+                            runOnWorker {
+                                val current = peers[fromUid] ?: return@runOnWorker
+                                flushPendingCandidates(current)
+                            }
+                        }
 
-                    override fun onSetFailure(error: String?) {
-                        Log.w(MESH_TAG, "Mesh remote answer error ($fromUid): $error")
-                    }
-                },
-                remoteAnswer,
-            )
+                        override fun onSetFailure(error: String?) {
+                            Log.w(MESH_TAG, "Mesh remote answer error ($fromUid): $error")
+                        }
+                    },
+                    remoteAnswer,
+                )
+            }
         }
     }
 
-    @Synchronized
     fun addRemoteIceCandidate(
         candidateId: String,
         fromUid: String,
@@ -173,48 +199,60 @@ class WebRtcMeshCallClient(
         sdpMLineIndex: Int,
         candidateSdp: String,
     ) {
-        if (fromUid == localUid || !seenCandidateIds.add(candidateId)) return
-        val session = getOrCreatePeerSession(fromUid) ?: return
-        val candidate = IceCandidate(sdpMid, sdpMLineIndex, candidateSdp)
-        if (session.isRemoteDescriptionSet) {
-            session.pc.addIceCandidate(candidate)
-        } else {
-            session.pendingRemoteCandidates.add(candidate)
+        if (fromUid == localUid) return
+        runOnWorker {
+            if (!seenCandidateIds.add(candidateId)) return@runOnWorker
+            val session = getOrCreatePeerSession(fromUid) ?: return@runOnWorker
+            val candidate = IceCandidate(sdpMid, sdpMLineIndex, candidateSdp)
+            if (session.isRemoteDescriptionSet) {
+                session.pc.addIceCandidate(candidate)
+            } else {
+                session.pendingRemoteCandidates.add(candidate)
+            }
         }
     }
 
     fun setMuted(muted: Boolean) {
-        runCatching { localAudioTrack?.setEnabled(!muted) }
+        runOnWorker {
+            runCatching { localAudioTrack?.setEnabled(!muted) }
+        }
     }
 
-    @Synchronized
     fun dispose() {
-        peers.values.forEach { session ->
-            runCatching { session.pc.close() }
-            runCatching { session.pc.dispose() }
-        }
-        peers.clear()
-        peerStates.clear()
-        seenCandidateIds.clear()
-
-        runCatching {
-            localAudioTrack?.setEnabled(false)
-            localAudioTrack?.dispose()
-        }
-        localAudioTrack = null
-
-        runCatching { audioSource?.dispose() }
-        audioSource = null
-
-        runCatching { factory?.dispose() }
-        factory = null
-
-        runCatching { audioDeviceModule?.release() }
-        audioDeviceModule = null
+        if (isDisposed) return
+        isDisposed = true
 
         _connectedPeerUids.value = emptySet()
         _combinedIceState.value = null
         _callError.value = null
+
+        runCatching {
+            executor.execute {
+                peers.values.forEach { session ->
+                    runCatching { session.pc.close() }
+                    runCatching { session.pc.dispose() }
+                }
+                peers.clear()
+                peerStates.clear()
+                seenCandidateIds.clear()
+
+                runCatching {
+                    localAudioTrack?.setEnabled(false)
+                    localAudioTrack?.dispose()
+                }
+                localAudioTrack = null
+
+                runCatching { audioSource?.dispose() }
+                audioSource = null
+
+                runCatching { factory?.dispose() }
+                factory = null
+
+                runCatching { audioDeviceModule?.release() }
+                audioDeviceModule = null
+            }
+            executor.shutdown()
+        }
     }
 
     private fun getOrCreatePeerSession(remoteUid: String): PeerSession? {
@@ -241,7 +279,7 @@ class WebRtcMeshCallClient(
                 override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
                 override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) = Unit
                 override fun onIceCandidate(candidate: IceCandidate?) {
-                    if (candidate != null) {
+                    if (candidate != null && !isDisposed) {
                         onSendIceCandidate(remoteUid, candidate)
                     }
                 }
@@ -275,15 +313,18 @@ class WebRtcMeshCallClient(
         session.pc.createOffer(
             object : SimpleSdpObserver() {
                 override fun onCreateSuccess(desc: SessionDescription?) {
-                    if (desc == null) return
-                    session.pc.setLocalDescription(
-                        object : SimpleSdpObserver() {
-                            override fun onSetSuccess() {
-                                onSendSignal(session.remoteUid, "offer", desc.description)
-                            }
-                        },
-                        desc,
-                    )
+                    if (desc == null || isDisposed) return
+                    runOnWorker {
+                        val current = peers[session.remoteUid] ?: return@runOnWorker
+                        current.pc.setLocalDescription(
+                            object : SimpleSdpObserver() {
+                                override fun onSetSuccess() {
+                                    if (!isDisposed) onSendSignal(session.remoteUid, "offer", desc.description)
+                                }
+                            },
+                            desc,
+                        )
+                    }
                 }
             },
             constraints,
@@ -298,15 +339,18 @@ class WebRtcMeshCallClient(
         session.pc.createAnswer(
             object : SimpleSdpObserver() {
                 override fun onCreateSuccess(desc: SessionDescription?) {
-                    if (desc == null) return
-                    session.pc.setLocalDescription(
-                        object : SimpleSdpObserver() {
-                            override fun onSetSuccess() {
-                                onSendSignal(session.remoteUid, "answer", desc.description)
-                            }
-                        },
-                        desc,
-                    )
+                    if (desc == null || isDisposed) return
+                    runOnWorker {
+                        val current = peers[session.remoteUid] ?: return@runOnWorker
+                        current.pc.setLocalDescription(
+                            object : SimpleSdpObserver() {
+                                override fun onSetSuccess() {
+                                    if (!isDisposed) onSendSignal(session.remoteUid, "answer", desc.description)
+                                }
+                            },
+                            desc,
+                        )
+                    }
                 }
             },
             constraints,

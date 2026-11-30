@@ -1408,3 +1408,48 @@ test("Conversation lastMessageType validation on create, Action 1, and Action 10
   );
 });
 
+test("Direct chat get-before-create existence check succeeds while existing non-member get stays denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+  const convId = `direct_${ALICE_UID}_${BOB_UID}`;
+
+  // Before the direct conversation exists, checking existence via get() must succeed (returns exists=false)
+  const missingSnap = await assertSucceeds(aliceDb.collection("conversations").doc(convId).get());
+  if (missingSnap.exists) {
+    throw new Error("Expected non-existent conversation snapshot");
+  }
+
+  // Create direct conversation mirroring FaizoRepository.getOrCreateDirectConversation
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).set({
+      type: "direct",
+      title: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberColorIndices: { [ALICE_UID]: 1, [BOB_UID]: 2 },
+      lastMessageText: "Started a new conversation",
+      lastMessageType: "text",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: now,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      createdBy: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Members can read the created conversation and check non-existent message IDs before idempotent send
+  await assertSucceeds(bobDb.collection("conversations").doc(convId).get());
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("client_msg_1").get()
+  );
+
+  // Non-member Charlie is still denied reading the existing conversation or probing its messages
+  await assertFails(charlieDb.collection("conversations").doc(convId).get());
+  await assertFails(
+    charlieDb.collection("conversations").doc(convId).collection("messages").doc("client_msg_1").get()
+  );
+});
+

@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 private const val STORAGE_TAG = "ChatStorageHelper"
-private const val STORAGE_TIMEOUT_MS = 8_000L
+private const val STORAGE_TIMEOUT_MS = 4_000L
 private const val FILE_STORAGE_TIMEOUT_MS = 45_000L
 const val MAX_STORAGE_FILE_BYTES = 25L * 1024L * 1024L
 

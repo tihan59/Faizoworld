@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -16,7 +18,8 @@ import com.example.MainActivity
 import com.example.R
 
 object FaizoNotificationHelper {
-    const val CHANNEL_MESSAGES = "faizo_messages"
+    const val LEGACY_CHANNEL_MESSAGES = "faizo_messages"
+    const val CHANNEL_MESSAGES = "faizo_messages_v2"
     const val CHANNEL_CALLS = "faizo_calls"
     const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
     const val EXTRA_CALL_ID = "extra_call_id"
@@ -26,6 +29,14 @@ object FaizoNotificationHelper {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_MESSAGES) }
+
+        val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val msgAudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
         val msgChannel = NotificationChannel(
             CHANNEL_MESSAGES,
             "Messages",
@@ -33,6 +44,10 @@ object FaizoNotificationHelper {
         ).apply {
             description = "Real-time FaizoWorld chat messages"
             enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 180L, 80L, 180L)
+            enableLights(true)
+            setSound(defaultSoundUri, msgAudioAttributes)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         }
 
         val callChannel = NotificationChannel(
@@ -82,11 +97,17 @@ object FaizoNotificationHelper {
         )
 
         val fallbackText = if (isBangla) "নতুন মেসেজ" else "New message"
+        val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentTitle(title.ifBlank { "FaizoWorld" })
             .setContentText(previewText.ifBlank { fallbackText })
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(defaultSoundUri)
+            .setVibrate(longArrayOf(0L, 180L, 80L, 180L))
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()

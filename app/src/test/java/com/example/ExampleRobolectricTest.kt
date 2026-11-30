@@ -1,9 +1,15 @@
 package com.example
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.media.ChatImageCodec
 import com.example.data.media.PendingUploadsStore
 import com.example.data.media.VoiceNotePlayer
 import com.example.data.model.MessageType
@@ -12,8 +18,12 @@ import com.example.data.notifications.CallNotificationActionReceiver
 import com.example.data.notifications.FaizoNotificationHelper
 import com.example.data.repository.AiChatHelperRepository
 import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -172,5 +182,66 @@ class ExampleRobolectricTest {
     assertFalse(player.isPaused.value)
     assertEquals(0L, player.currentPositionMs.value)
     assertEquals(0L, player.durationMs.value)
+  }
+
+  @Test
+  fun `FaizoNotificationHelper deletes legacy channel and creates v2 message channel with sound`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val legacyChannel = NotificationChannel(
+        FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES,
+        "Legacy Messages",
+        NotificationManager.IMPORTANCE_DEFAULT,
+      )
+      manager.createNotificationChannel(legacyChannel)
+      assertNotNull(manager.getNotificationChannel(FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES))
+
+      FaizoNotificationHelper.ensureChannels(context)
+
+      assertNull(manager.getNotificationChannel(FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES))
+      val v2Channel = manager.getNotificationChannel(FaizoNotificationHelper.CHANNEL_MESSAGES)
+      assertNotNull(v2Channel)
+      assertEquals(NotificationManager.IMPORTANCE_HIGH, v2Channel!!.importance)
+      assertTrue(v2Channel.shouldVibrate())
+      assertNotNull(v2Channel.sound)
+    }
+  }
+
+  @Test
+  fun `ChatImageCodec compresses large photo and avatar URIs and decodes data prefix bitmaps`() {
+    runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val bitmap = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888).apply {
+        eraseColor(Color.rgb(38, 120, 210))
+      }
+      val photoFile = File(context.cacheDir, "test_photo.png")
+      FileOutputStream(photoFile).use { out ->
+        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+      }
+      bitmap.recycle()
+
+      val uri = Uri.fromFile(photoFile)
+      val photoResult = ChatImageCodec.compressUriToBase64(context, uri)
+      assertTrue("Expected photo compression to succeed", photoResult.isSuccess)
+      val photoBase64 = photoResult.getOrThrow()
+      assertTrue(photoBase64.isNotBlank())
+
+      val avatarResult = ChatImageCodec.compressUriToAvatarBase64(context, uri)
+      assertTrue("Expected avatar compression to succeed", avatarResult.isSuccess)
+      val avatarBase64 = avatarResult.getOrThrow()
+      assertTrue(avatarBase64.isNotBlank())
+
+      val decodedPlain = ChatImageCodec.decodeBase64ToBitmap(photoBase64)
+      assertNotNull(decodedPlain)
+
+      val decodedWithPrefix = ChatImageCodec.decodeBase64ToBitmap("data:image/jpeg;base64,$avatarBase64")
+      assertNotNull(decodedWithPrefix)
+      assertEquals(decodedWithPrefix!!.width, decodedWithPrefix.height)
+
+      assertNull(ChatImageCodec.decodeBase64ToBitmap("https://example.com/photo.jpg"))
+      photoFile.delete()
+    }
   }
 }

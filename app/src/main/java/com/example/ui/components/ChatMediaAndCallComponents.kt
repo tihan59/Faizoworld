@@ -779,22 +779,30 @@ fun VideoCallModalDialog(
                 }
             }
 
-            // Picture-in-picture self camera preview
-            if (localRenderer != null && localVideoTrack != null && isCameraEnabled) {
+            // Picture-in-picture self camera preview (keep SurfaceViewRenderer mounted cleanly when camera toggles)
+            if (localRenderer != null && localVideoTrack != null) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.45f)),
-                    shadowElevation = 6.dp,
+                    border = if (isCameraEnabled) BorderStroke(1.5.dp, Color.White.copy(alpha = 0.45f)) else null,
+                    shadowElevation = if (isCameraEnabled) 6.dp else 0.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
                         .padding(top = 68.dp, end = 16.dp)
-                        .size(width = 104.dp, height = 148.dp)
+                        .then(
+                            if (isCameraEnabled) Modifier.size(width = 104.dp, height = 148.dp)
+                            else Modifier.size(0.dp)
+                        )
                         .testTag("local_video_pip"),
                 ) {
                     AndroidView(
                         factory = { localRenderer },
-                        update = { it.setMirror(isFrontCamera) },
+                        update = { view ->
+                            val targetVis = if (isCameraEnabled) android.view.View.VISIBLE else android.view.View.GONE
+                            if (view.visibility != targetVis) {
+                                view.visibility = targetVis
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

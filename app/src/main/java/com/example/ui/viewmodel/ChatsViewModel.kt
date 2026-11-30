@@ -94,6 +94,14 @@ class ChatsViewModel(
             initialValue = emptyList(),
         )
 
+    val hasLoadedConversations: StateFlow<Boolean> = rawConversations
+        .map { state -> state !is UiState.Loading }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = false,
+        )
+
     val incomingCallConversation: StateFlow<Conversation?> = rawConversationsList
         .map { conversations ->
             conversations.firstOrNull { it.hasIncomingCallFor(currentUserId) }

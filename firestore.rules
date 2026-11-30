@@ -408,7 +408,8 @@ service cloud.firestore {
 
     // --- 3. Conversations (1-on-1 Direct & Group Chats) ---
     match /conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().memberUids;
+      allow get: if isSignedIn() && isValidId(conversationId) &&
+                    (resource == null || request.auth.uid in existing().memberUids);
       allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
 
       allow create: if isSignedIn() &&
@@ -451,7 +452,11 @@ service cloud.firestore {
 
       // Real-Time Messages Subcollection (Denormalized memberUids for fast rule evaluation)
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) &&
+                      ((resource == null &&
+                        exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+                        request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids) ||
+                       (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().memberUids;
 
         allow create: if isSignedIn() &&
@@ -508,7 +513,11 @@ service cloud.firestore {
 
       // Real-Time WebRTC Voice & Video Call Signaling Subcollection
       match /calls/{callId} {
-        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(callId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(callId) &&
+                      ((resource == null &&
+                        exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+                        request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids) ||
+                       (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().memberUids;
 
         allow create: if isSignedIn() &&

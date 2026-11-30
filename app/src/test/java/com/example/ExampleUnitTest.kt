@@ -30,6 +30,7 @@ import com.example.ui.components.isVideoCallLog
 import com.example.ui.components.localizedCallLogDisplay
 import com.example.ui.screens.SPLASH_CAPTION_TEXT
 import com.example.ui.screens.SPLASH_DURATION_MS
+import com.example.ui.screens.shouldKeepOrOpenCallModal
 import com.example.ui.shouldNotifyInAppMessage
 import com.example.ui.theme.resolveDarkTheme
 import com.example.ui.viewmodel.AuthProfileViewModel
@@ -689,5 +690,77 @@ class ExampleUnitTest {
         )
         assertTrue(SPLASH_DURATION_MS in 4000L..4500L)
         assertEquals("Faizoworld Powered by ZenthioniX", SPLASH_CAPTION_TEXT)
+    }
+
+    @Test
+    fun shouldKeepOrOpenCallModal_handlesStartingRingingMinimizedConnectedAndEnded() {
+        assertTrue(
+            shouldKeepOrOpenCallModal(
+                call = null,
+                currentUserId = "u1",
+                isStartingCall = true,
+                currentlyShowing = true,
+                minimizedCallId = null,
+            )
+        )
+        assertFalse(
+            shouldKeepOrOpenCallModal(
+                call = null,
+                currentUserId = "u1",
+                isStartingCall = false,
+                currentlyShowing = true,
+                minimizedCallId = null,
+            )
+        )
+
+        val callerRinging = VoiceCallSession(
+            id = "call_1",
+            callerId = "u1",
+            status = "ringing",
+        )
+        assertTrue(
+            shouldKeepOrOpenCallModal(
+                call = callerRinging,
+                currentUserId = "u1",
+                isStartingCall = false,
+                currentlyShowing = false,
+                minimizedCallId = null,
+            )
+        )
+        assertFalse(
+            shouldKeepOrOpenCallModal(
+                call = callerRinging,
+                currentUserId = "u1",
+                isStartingCall = false,
+                currentlyShowing = true,
+                minimizedCallId = "call_1",
+            )
+        )
+
+        val incomingRinging = VoiceCallSession(
+            id = "call_2",
+            callerId = "u2",
+            status = "ringing",
+        )
+        assertFalse(
+            shouldKeepOrOpenCallModal(
+                call = incomingRinging,
+                currentUserId = "u1",
+                isStartingCall = false,
+                currentlyShowing = false,
+                minimizedCallId = null,
+            )
+        )
+
+        val incomingConnected = incomingRinging.copy(status = "connected")
+        assertTrue(
+            shouldKeepOrOpenCallModal(
+                call = incomingConnected,
+                currentUserId = "u1",
+                isStartingCall = false,
+                currentlyShowing = false,
+                minimizedCallId = null,
+            )
+        )
     }
 }

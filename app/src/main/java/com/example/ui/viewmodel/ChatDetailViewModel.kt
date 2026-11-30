@@ -274,6 +274,9 @@ class ChatDetailViewModel(
     private val _activeCallEglContext = MutableStateFlow<EglBase.Context?>(null)
     val activeCallEglContext: StateFlow<EglBase.Context?> = _activeCallEglContext.asStateFlow()
 
+    private val _isStartingCall = MutableStateFlow(false)
+    val isStartingCall: StateFlow<Boolean> = _isStartingCall.asStateFlow()
+
     private val _connectedMeshPeerUids = MutableStateFlow<Set<String>>(emptySet())
     val connectedMeshPeerUids: StateFlow<Set<String>> = _connectedMeshPeerUids.asStateFlow()
 
@@ -288,6 +291,7 @@ class ChatDetailViewModel(
     private var webRtcErrorJob: Job? = null
     private var localVideoJob: Job? = null
     private var remoteVideoJob: Job? = null
+    private var eglContextJob: Job? = null
     private var cameraEnabledJob: Job? = null
     private var frontCameraJob: Job? = null
     private var meshSignalsJob: Job? = null
@@ -577,11 +581,14 @@ class ChatDetailViewModel(
         caption: String = "",
     ) {
         val anchor = _replyAnchor.value
-        val meta = ChatFileMetadataReader.readMeta(context, uri, isVideo = false)
-        val item = PendingMediaUpload(
-            localId = UUID.randomUUID().toString(),
+        val appCtx = context.applicationContext
+        _composerText.value = ""
+        _replyAnchor.value = null
+        val localId = UUID.randomUUID().toString()
+        val initialItem = PendingMediaUpload(
+            localId = localId,
             messageType = MessageType.IMAGE,
-            displayName = meta.displayName.ifBlank { "Photo" },
+            displayName = "Photo",
             caption = caption.trim(),
             uriString = uri.toString(),
             replyToMessageId = anchor?.id?.take(128)?.ifBlank { null },
@@ -589,9 +596,7 @@ class ChatDetailViewModel(
             replyToSnippet = anchor?.text?.take(160)?.ifBlank { null },
             progress = 0.08f,
         )
-        _composerText.value = ""
-        _replyAnchor.value = null
-        enqueueAndRunUpload(context.applicationContext, item, conversation, senderName, anchor)
+        enqueueAndRunUpload(appCtx, initialItem, conversation, senderName, anchor)
     }
 
     fun sendVoiceNote(
@@ -626,14 +631,14 @@ class ChatDetailViewModel(
         caption: String = "",
     ) {
         val anchor = _replyAnchor.value
-        val meta = ChatFileMetadataReader.readMeta(context, uri, isVideo = true)
+        val appCtx = context.applicationContext
+        val localId = UUID.randomUUID().toString()
         val item = PendingMediaUpload(
-            localId = UUID.randomUUID().toString(),
+            localId = localId,
             messageType = MessageType.VIDEO,
-            displayName = meta.displayName,
+            displayName = "Video",
             caption = caption.trim(),
             uriString = uri.toString(),
-            durationSec = meta.durationSec,
             replyToMessageId = anchor?.id?.take(128)?.ifBlank { null },
             replyToSenderName = anchor?.senderName?.take(50)?.ifBlank { null },
             replyToSnippet = anchor?.text?.take(160)?.ifBlank { null },
@@ -641,7 +646,7 @@ class ChatDetailViewModel(
         )
         _composerText.value = ""
         _replyAnchor.value = null
-        enqueueAndRunUpload(context.applicationContext, item, conversation, senderName, anchor)
+        enqueueAndRunUpload(appCtx, item, conversation, senderName, anchor)
     }
 
     fun sendDocumentMessage(
@@ -651,11 +656,12 @@ class ChatDetailViewModel(
         senderName: String,
     ) {
         val anchor = _replyAnchor.value
-        val meta = ChatFileMetadataReader.readMeta(context, uri, isVideo = false)
+        val appCtx = context.applicationContext
+        val localId = UUID.randomUUID().toString()
         val item = PendingMediaUpload(
-            localId = UUID.randomUUID().toString(),
+            localId = localId,
             messageType = MessageType.FILE,
-            displayName = meta.displayName,
+            displayName = "Document",
             uriString = uri.toString(),
             replyToMessageId = anchor?.id?.take(128)?.ifBlank { null },
             replyToSenderName = anchor?.senderName?.take(50)?.ifBlank { null },
@@ -663,7 +669,7 @@ class ChatDetailViewModel(
             progress = 0.04f,
         )
         _replyAnchor.value = null
-        enqueueAndRunUpload(context.applicationContext, item, conversation, senderName, anchor)
+        enqueueAndRunUpload(appCtx, item, conversation, senderName, anchor)
     }
 
     fun retryPendingUpload(
@@ -875,7 +881,9 @@ class ChatDetailViewModel(
                     MessageType.VIDEO -> {
                         val ctx = effectiveContext ?: return@launch
                         val uri = durableItem.uriString?.let { Uri.parse(it) } ?: return@launch
-                        val meta = ChatFileMetadataReader.readMeta(ctx, uri, isVideo = true)
+                        val meta = withContext(Dispatchers.IO) {
+                            ChatFileMetadataReader.readMeta(ctx, uri, isVideo = true)
+                        }
                         val safeName = meta.displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
                         val uploadResult = ChatStorageHelper.uploadUriFile(
                             context = ctx,
@@ -912,7 +920,9 @@ class ChatDetailViewModel(
                     MessageType.FILE -> {
                         val ctx = effectiveContext ?: return@launch
                         val uri = durableItem.uriString?.let { Uri.parse(it) } ?: return@launch
-                        val meta = ChatFileMetadataReader.readMeta(ctx, uri, isVideo = false)
+                        val meta = withContext(Dispatchers.IO) {
+                            ChatFileMetadataReader.readMeta(ctx, uri, isVideo = false)
+                        }
                         val safeName = meta.displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
                         val uploadResult = ChatStorageHelper.uploadUriFile(
                             context = ctx,
@@ -1413,46 +1423,50 @@ class ChatDetailViewModel(
         callerName: String,
         isVideo: Boolean = false,
     ) {
-        if (activeCallState.value != null) return
+        if (activeCallState.value != null || _isStartingCall.value) return
         val allowVideo = isVideo && !conversation.isGroup()
         val isGroupMesh = conversation.isGroup() && !allowVideo
         viewModelScope.launch {
+            _isStartingCall.value = true
             _actionError.value = null
-            val result = repository.startVoiceCall(conversation, callerName, isVideo = allowVideo)
-            result.onSuccess { session ->
-                if (isGroupMesh) {
-                    val mesh = initMeshClient(context, session.id, conversation.memberUids)
-                    observeMeshSignals(session.id)
-                    observeRemoteIceCandidates(session.id)
-                    mesh.syncParticipants(session.activeParticipantUids())
-                } else {
-                    val client = initWebRtcClient(context, session.id, role = "caller")
-                    observeRemoteIceCandidates(session.id)
-                    client.startAsCaller(
-                        isVideo = allowVideo,
-                        onOfferCreated = { offerSdp ->
-                            viewModelScope.launch {
-                                repository.setCallOfferSdp(conversationId, session.id, offerSdp)
-                            }
-                        },
-                        onIceCandidate = { ice ->
-                            viewModelScope.launch {
-                                repository.addCallIceCandidate(
-                                    conversationId = conversationId,
-                                    callId = session.id,
-                                    role = "offer",
-                                    sdpMid = ice.sdpMid ?: "0",
-                                    sdpMLineIndex = ice.sdpMLineIndex,
-                                    candidate = ice.sdp,
-                                    memberUids = conversation.memberUids,
-                                )
-                            }
-                        },
-                    )
-                    _activeCallEglContext.value = client.eglBaseContext
+            try {
+                val result = repository.startVoiceCall(conversation, callerName, isVideo = allowVideo)
+                result.onSuccess { session ->
+                    if (isGroupMesh) {
+                        val mesh = initMeshClient(context, session.id, conversation.memberUids)
+                        observeMeshSignals(session.id)
+                        observeRemoteIceCandidates(session.id)
+                        mesh.syncParticipants(session.activeParticipantUids())
+                    } else {
+                        val client = initWebRtcClient(context, session.id, role = "caller")
+                        observeRemoteIceCandidates(session.id)
+                        client.startAsCaller(
+                            isVideo = allowVideo,
+                            onOfferCreated = { offerSdp ->
+                                viewModelScope.launch {
+                                    repository.setCallOfferSdp(conversationId, session.id, offerSdp)
+                                }
+                            },
+                            onIceCandidate = { ice ->
+                                viewModelScope.launch {
+                                    repository.addCallIceCandidate(
+                                        conversationId = conversationId,
+                                        callId = session.id,
+                                        role = "offer",
+                                        sdpMid = ice.sdpMid ?: "0",
+                                        sdpMLineIndex = ice.sdpMLineIndex,
+                                        candidate = ice.sdp,
+                                        memberUids = conversation.memberUids,
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }.onFailure { err ->
+                    _actionError.value = friendlyFirestoreMessage(err, "Could not start call.")
                 }
-            }.onFailure { err ->
-                _actionError.value = friendlyFirestoreMessage(err, "Could not start call.")
+            } finally {
+                _isStartingCall.value = false
             }
         }
     }
@@ -1536,7 +1550,6 @@ class ChatDetailViewModel(
                 }
             },
         )
-        _activeCallEglContext.value = client.eglBaseContext
     }
 
     fun toggleCameraEnabled() {
@@ -1570,6 +1583,9 @@ class ChatDetailViewModel(
                     _actionError.value = err
                 }
             }
+        }
+        eglContextJob = viewModelScope.launch {
+            client.eglBaseContextFlow.collect { _activeCallEglContext.value = it }
         }
         localVideoJob = viewModelScope.launch {
             client.localVideoTrack.collect { _localVideoTrack.value = it }
@@ -1707,6 +1723,8 @@ class ChatDetailViewModel(
         iceStateJob = null
         webRtcErrorJob?.cancel()
         webRtcErrorJob = null
+        eglContextJob?.cancel()
+        eglContextJob = null
         localVideoJob?.cancel()
         localVideoJob = null
         remoteVideoJob?.cancel()

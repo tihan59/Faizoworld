@@ -664,6 +664,7 @@ private fun MainShell(
 
     val totalUnread by chatsVm.totalUnreadCount.collectAsStateWithLifecycle()
     val rawConversations by chatsVm.rawConversationsList.collectAsStateWithLifecycle()
+    val hasLoadedConversations by chatsVm.hasLoadedConversations.collectAsStateWithLifecycle()
     val incomingCallConversation by chatsVm.incomingCallConversation.collectAsStateWithLifecycle()
 
     val contactsState by discoveryVm.contactsState.collectAsStateWithLifecycle()
@@ -856,15 +857,21 @@ private fun MainShell(
     val seenMessageTimestamps = remember(uid) { mutableMapOf<String, Long>() }
     var hasSeededConversations by remember(uid) { mutableStateOf(false) }
 
-    LaunchedEffect(rawConversations, currentUser.blockedUids, activeChatConversationId, isAppForeground, appLanguage) {
+    LaunchedEffect(
+        hasLoadedConversations,
+        rawConversations,
+        currentUser.blockedUids,
+        activeChatConversationId,
+        isAppForeground,
+        appLanguage,
+    ) {
+        if (!hasLoadedConversations) return@LaunchedEffect
         if (!hasSeededConversations) {
-            if (rawConversations.isNotEmpty()) {
-                rawConversations.forEach { conv ->
-                    val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
-                    seenMessageTimestamps[conv.id] = ts
-                }
-                hasSeededConversations = true
+            rawConversations.forEach { conv ->
+                val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
+                seenMessageTimestamps[conv.id] = ts
             }
+            hasSeededConversations = true
             return@LaunchedEffect
         }
 

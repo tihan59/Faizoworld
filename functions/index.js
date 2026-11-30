@@ -137,7 +137,8 @@ exports.onNewMessageSendPush = onDocumentCreated(
       android: {
         priority: "high",
         notification: {
-          channelId: "faizo_messages",
+          channelId: "faizo_messages_v2",
+          sound: "default",
         },
       },
     });

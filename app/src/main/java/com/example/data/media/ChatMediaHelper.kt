@@ -3,6 +3,7 @@ package com.example.data.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
@@ -64,42 +66,26 @@ object ChatImageCodec {
 
     suspend fun compressUriToBase64(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val exifRotation = readExifRotationDegrees(context, uri)
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: return@withContext Result.failure(IllegalArgumentException("Unable to read selected photo."))
-
-            val srcW = boundsOpts.outWidth.coerceAtLeast(1)
-            val srcH = boundsOpts.outHeight.coerceAtLeast(1)
-            var sampleSize = 1
-            while (srcW / sampleSize > MAX_IMAGE_EDGE_PX * 2 || srcH / sampleSize > MAX_IMAGE_EDGE_PX * 2) {
-                sampleSize *= 2
-            }
-
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: return@withContext Result.failure(IllegalArgumentException("Could not decode image."))
+            val rawBytes = readUriBytes(context, uri)
+                ?: return@withContext Result.failure(IllegalArgumentException("Unable to read selected photo."))
+            val exifRotation = readExifRotationDegrees(rawBytes)
+            val decoded = decodeBitmapFromBytesOrUri(context, uri, rawBytes, MAX_IMAGE_EDGE_PX * 2)
+                ?: return@withContext Result.failure(IllegalArgumentException("Could not decode selected photo."))
 
             val oriented = rotateBitmapIfNeeded(decoded, exifRotation)
             if (oriented !== decoded) decoded.recycle()
 
-            val scaled = scaleDownIfNeeded(oriented, MAX_IMAGE_EDGE_PX)
-            if (scaled !== oriented) oriented.recycle()
+            val encoded = encodeBitmapWithinLimit(
+                source = oriented,
+                edgeSteps = listOf(MAX_IMAGE_EDGE_PX, 720, 540, 400),
+                targetChars = MAX_MEDIA_BASE64_CHARS,
+                hardMaxChars = MAX_HARD_BASE64_CHARS,
+                startQuality = 82,
+                minQuality = 36,
+            )
+            oriented.recycle()
 
-            var quality = 82
-            var encoded = ""
-            while (quality >= 36) {
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                if (encoded.length <= MAX_MEDIA_BASE64_CHARS) break
-                quality -= 10
-            }
-            scaled.recycle()
-
-            if (encoded.isBlank() || encoded.length > MAX_HARD_BASE64_CHARS) {
+            if (encoded.isNullOrBlank()) {
                 Result.failure(IllegalArgumentException("Image is too large even after compression."))
             } else {
                 Result.success(encoded)
@@ -112,23 +98,11 @@ object ChatImageCodec {
 
     suspend fun compressUriToAvatarBase64(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val exifRotation = readExifRotationDegrees(context, uri)
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: return@withContext Result.failure(IllegalArgumentException("Unable to read selected photo."))
-
-            val srcW = boundsOpts.outWidth.coerceAtLeast(1)
-            val srcH = boundsOpts.outHeight.coerceAtLeast(1)
-            var sampleSize = 1
-            while (srcW / sampleSize > AVATAR_EDGE_PX * 4 && srcH / sampleSize > AVATAR_EDGE_PX * 4) {
-                sampleSize *= 2
-            }
-
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: return@withContext Result.failure(IllegalArgumentException("Could not decode image."))
+            val rawBytes = readUriBytes(context, uri)
+                ?: return@withContext Result.failure(IllegalArgumentException("Unable to read selected photo."))
+            val exifRotation = readExifRotationDegrees(rawBytes)
+            val decoded = decodeBitmapFromBytesOrUri(context, uri, rawBytes, AVATAR_EDGE_PX * 4)
+                ?: return@withContext Result.failure(IllegalArgumentException("Could not decode selected photo."))
 
             val oriented = rotateBitmapIfNeeded(decoded, exifRotation)
             if (oriented !== decoded) decoded.recycle()
@@ -139,26 +113,17 @@ object ChatImageCodec {
             val squared = Bitmap.createBitmap(oriented, cropX, cropY, minSide, minSide)
             if (squared !== oriented) oriented.recycle()
 
-            val scaled = if (squared.width > AVATAR_EDGE_PX) {
-                squared.scale(AVATAR_EDGE_PX, AVATAR_EDGE_PX, filter = true).also {
-                    if (it !== squared) squared.recycle()
-                }
-            } else {
-                squared
-            }
+            val encoded = encodeBitmapWithinLimit(
+                source = squared,
+                edgeSteps = listOf(AVATAR_EDGE_PX, 180, 144),
+                targetChars = MAX_AVATAR_BASE64_CHARS,
+                hardMaxChars = MAX_AVATAR_HARD_CHARS,
+                startQuality = 80,
+                minQuality = 35,
+            )
+            squared.recycle()
 
-            var quality = 80
-            var encoded = ""
-            while (quality >= 35) {
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                if (encoded.length <= MAX_AVATAR_BASE64_CHARS) break
-                quality -= 10
-            }
-            scaled.recycle()
-
-            if (encoded.isBlank() || encoded.length > MAX_AVATAR_HARD_CHARS) {
+            if (encoded.isNullOrBlank()) {
                 Result.failure(IllegalArgumentException("Avatar photo is too large even after compression."))
             } else {
                 Result.success(encoded)
@@ -169,9 +134,90 @@ object ChatImageCodec {
         }
     }
 
-    private fun readExifRotationDegrees(context: Context, uri: Uri): Int {
+    private fun readUriBytes(context: Context, uri: Uri): ByteArray? {
         return try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
+                stream.readBytes()
+            }?.takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            Log.w(MEDIA_TAG, "Failed to read URI bytes: $uri", e)
+            null
+        }
+    }
+
+    private fun decodeBitmapFromBytesOrUri(
+        context: Context,
+        uri: Uri,
+        rawBytes: ByteArray,
+        targetMaxDim: Int,
+    ): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            var sampleSize = 1
+            while (
+                boundsOpts.outWidth / sampleSize > targetMaxDim ||
+                boundsOpts.outHeight / sampleSize > targetMaxDim
+            ) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)?.let { return it }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val maxSide = maxOf(info.size.width, info.size.height)
+                    if (maxSide > targetMaxDim && targetMaxDim > 0) {
+                        val scale = targetMaxDim.toFloat() / maxSide.toFloat()
+                        val w = (info.size.width * scale).toInt().coerceAtLeast(1)
+                        val h = (info.size.height * scale).toInt().coerceAtLeast(1)
+                        decoder.setTargetSize(w, h)
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(MEDIA_TAG, "ImageDecoder fallback failed", err)
+            }
+        }
+        return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+    }
+
+    private fun encodeBitmapWithinLimit(
+        source: Bitmap,
+        edgeSteps: List<Int>,
+        targetChars: Int,
+        hardMaxChars: Int,
+        startQuality: Int,
+        minQuality: Int,
+    ): String? {
+        var bestEncoded: String? = null
+        for (edge in edgeSteps) {
+            val scaled = scaleDownIfNeeded(source, edge)
+            var quality = startQuality
+            while (quality >= minQuality) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                if (bestEncoded == null || encoded.length < bestEncoded.length) {
+                    bestEncoded = encoded
+                }
+                if (encoded.length <= targetChars) {
+                    if (scaled !== source) scaled.recycle()
+                    return encoded
+                }
+                quality -= 10
+            }
+            if (scaled !== source) scaled.recycle()
+        }
+        return bestEncoded?.takeIf { it.isNotBlank() && it.length <= hardMaxChars }
+    }
+
+    private fun readExifRotationDegrees(rawBytes: ByteArray): Int {
+        return try {
+            ByteArrayInputStream(rawBytes).use { stream ->
                 val exif = ExifInterface(stream)
                 when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
                     ExifInterface.ORIENTATION_ROTATE_90 -> 90
@@ -179,7 +225,7 @@ object ChatImageCodec {
                     ExifInterface.ORIENTATION_ROTATE_270 -> 270
                     else -> 0
                 }
-            } ?: 0
+            }
         } catch (_: Exception) {
             0
         }
@@ -199,8 +245,17 @@ object ChatImageCodec {
 
     fun decodeBase64ToBitmap(base64: String): Bitmap? {
         if (isRemoteUrl(base64)) return null
+        val payload = base64.trim().let { raw ->
+            val markerIdx = raw.indexOf(";base64,")
+            if (raw.startsWith("data:", ignoreCase = true) && markerIdx >= 0) {
+                raw.substring(markerIdx + 8)
+            } else {
+                raw
+            }
+        }
+        if (payload.isBlank()) return null
         return try {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            val bytes = Base64.decode(payload, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (e: Exception) {
             Log.w(MEDIA_TAG, "Failed to decode photo bytes", e)
