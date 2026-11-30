@@ -32,6 +32,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,9 +41,11 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
@@ -72,6 +75,7 @@ class FaizoRepository(
                     if (!snapshot.exists()) null
                     else snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -582,6 +586,7 @@ class FaizoRepository(
                     snapshot.toObjects(ContactEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.name.lowercase() }
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -670,6 +675,7 @@ class FaizoRepository(
                             (conv.lastMessageAt ?: conv.createdAt ?: Timestamp(0, 0)).toDate().time
                         }
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -782,6 +788,7 @@ class FaizoRepository(
                     if (!snapshot.exists()) null
                     else snapshot.toObject(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -944,6 +951,7 @@ class FaizoRepository(
                     snapshot.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { (it.createdAt ?: Timestamp(Long.MAX_VALUE / 2, 0)).toDate().time }
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -1554,6 +1562,7 @@ class FaizoRepository(
                         .filter { it.isActive() }
                         .sortedByDescending { (it.createdAt ?: Timestamp(0, 0)).toDate().time }
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -2199,6 +2208,7 @@ class FaizoRepository(
                 .map { snapshot ->
                     snapshot.toObjects(CallMeshSignal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -2231,6 +2241,7 @@ class FaizoRepository(
                 .map { snapshot ->
                     snapshot.toObjects(CallIceCandidate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
+                .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -2519,6 +2530,8 @@ class FaizoRepository(
                 if (!snapshot.exists()) null
                 else snapshot.toObject(UserPresence::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
@@ -2541,6 +2554,8 @@ class FaizoRepository(
         return combine(flows) { entries ->
             entries.toMap()
         }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
     }
 
     companion object {

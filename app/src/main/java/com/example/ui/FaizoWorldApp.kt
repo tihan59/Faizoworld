@@ -663,8 +663,6 @@ private fun MainShell(
     )
 
     val totalUnread by chatsVm.totalUnreadCount.collectAsStateWithLifecycle()
-    val rawConversations by chatsVm.rawConversationsList.collectAsStateWithLifecycle()
-    val hasLoadedConversations by chatsVm.hasLoadedConversations.collectAsStateWithLifecycle()
     val incomingCallConversation by chatsVm.incomingCallConversation.collectAsStateWithLifecycle()
 
     val contactsState by discoveryVm.contactsState.collectAsStateWithLifecycle()
@@ -676,22 +674,6 @@ private fun MainShell(
     val visibleIncomingCallConversation = incomingCallConversation?.takeUnless { conv ->
         currentUser.hasBlocked(conv.activeCallCallerId) ||
             currentUser.hasBlocked(conv.directPartnerUid(uid))
-    }
-
-    val blockedUserNames = remember(currentUser.blockedUids, rawConversations, contactsState) {
-        val contactMap = (contactsState as? UiState.Success)?.data
-            ?.associate { it.contactUid to it.name }
-            .orEmpty()
-        val memberMap = buildMap<String, String> {
-            rawConversations.forEach { conv ->
-                conv.memberNames.forEach { (mUid, mName) ->
-                    if (mName.isNotBlank()) put(mUid, mName)
-                }
-            }
-        }
-        currentUser.blockedUids.associateWith { blockedUid ->
-            contactMap[blockedUid] ?: memberMap[blockedUid] ?: ""
-        }
     }
 
     var showChooserSheet by remember { mutableStateOf(false) }
@@ -853,64 +835,13 @@ private fun MainShell(
         }
     }
 
-    // Live OS message notifications when new messages arrive for another conversation or in background
-    val seenMessageTimestamps = remember(uid) { mutableMapOf<String, Long>() }
-    var hasSeededConversations by remember(uid) { mutableStateOf(false) }
-
-    LaunchedEffect(
-        hasLoadedConversations,
-        rawConversations,
-        currentUser.blockedUids,
-        activeChatConversationId,
-        isAppForeground,
-        appLanguage,
-    ) {
-        if (!hasLoadedConversations) return@LaunchedEffect
-        if (!hasSeededConversations) {
-            rawConversations.forEach { conv ->
-                val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
-                seenMessageTimestamps[conv.id] = ts
-            }
-            hasSeededConversations = true
-            return@LaunchedEffect
-        }
-
-        val isBangla = appLanguage == AppLanguage.BANGLA
-        rawConversations.forEach { conv ->
-            val msgTime = conv.lastMessageAt?.toDate()?.time ?: 0L
-            val previousTime = seenMessageTimestamps[conv.id] ?: 0L
-            if (msgTime > previousTime) {
-                seenMessageTimestamps[conv.id] = msgTime
-                val isBlockedSender = currentUser.hasBlocked(conv.lastMessageSenderId) ||
-                    (!conv.isGroup() && currentUser.hasBlocked(conv.directPartnerUid(uid)))
-                if (shouldNotifyInAppMessage(
-                        conversation = conv,
-                        currentUserId = uid,
-                        isAppForeground = isAppForeground,
-                        activeChatConversationId = activeChatConversationId,
-                        isBlockedSender = isBlockedSender,
-                    )
-                ) {
-                    val senderFirst = conv.memberNames[conv.lastMessageSenderId]
-                        ?.trim()
-                        ?.substringBefore(" ")
-                        .orEmpty()
-                    val preview = if (conv.isGroup() && senderFirst.isNotBlank()) {
-                        "$senderFirst: ${conv.lastMessageText}"
-                    } else {
-                        conv.lastMessageText
-                    }
-                    FaizoNotificationHelper.showMessageNotification(
-                        context = context.applicationContext,
-                        conversationId = conv.id,
-                        title = conv.displayTitle(uid, isBangla),
-                        previewText = preview,
-                        isBangla = isBangla,
-                    )
-                }
-            }
-        }
-    }
+    ConversationNotificationWatcher(
+        chatsVm = chatsVm,
+        currentUser = currentUser,
+        activeChatConversationId = activeChatConversationId,
+        isAppForeground = isAppForeground,
+        appLanguage = appLanguage,
+    )
 
     val openConversation: (String) -> Unit = { convId ->
         navController.navigate(chatDetailRoute(convId))
@@ -989,14 +920,6 @@ private fun MainShell(
                 }
             }
 
-            val appContext = LocalContext.current.applicationContext
-            val connectivityObserver = remember(appContext) { NetworkConnectivityObserver(appContext) }
-            DisposableEffect(connectivityObserver) {
-                connectivityObserver.start()
-                onDispose { connectivityObserver.stop() }
-            }
-            val isOnline by connectivityObserver.isOnline.collectAsStateWithLifecycle()
-
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
@@ -1021,7 +944,7 @@ private fun MainShell(
                                     )
                                 },
                             )
-                            OfflineConnectivityBanner(isOnline = isOnline)
+                            OfflineBannerHost()
                         }
                     }
                 },
@@ -1130,6 +1053,26 @@ private fun MainShell(
                     }
 
                     composable(ROUTE_PROFILE) {
+                        val blockedUserNames = if (currentUser.blockedUids.isEmpty()) {
+                            emptyMap()
+                        } else {
+                            val profileConvs by chatsVm.rawConversationsList.collectAsStateWithLifecycle()
+                            remember(currentUser.blockedUids, profileConvs, contactsState) {
+                                val contactMap = (contactsState as? UiState.Success)?.data
+                                    ?.associate { it.contactUid to it.name }
+                                    .orEmpty()
+                                val memberMap = buildMap<String, String> {
+                                    profileConvs.forEach { conv ->
+                                        conv.memberNames.forEach { (mUid, mName) ->
+                                            if (mName.isNotBlank()) put(mUid, mName)
+                                        }
+                                    }
+                                }
+                                currentUser.blockedUids.associateWith { blockedUid ->
+                                    contactMap[blockedUid] ?: memberMap[blockedUid] ?: ""
+                                }
+                            }
+                        }
                         ProfileScreen(
                             user = currentUser,
                             themeMode = themeMode,
@@ -1198,7 +1141,7 @@ private fun MainShell(
                         ChatScreen(
                             viewModel = detailVm,
                             currentUser = currentUser,
-                            allConversations = rawConversations,
+                            getAllConversations = { chatsVm.rawConversationsList.value },
                             quietFocusEnabled = quietFocusEnabled,
                             initialHighlightMessageId = highlightMessageId,
                             autoAcceptCallId = autoAcceptCallId,
@@ -1316,5 +1259,89 @@ private fun MainShell(
             user = currentUser,
             onDismiss = { showInviteSheet = false },
         )
+    }
+}
+
+@Composable
+private fun OfflineBannerHost() {
+    val appContext = LocalContext.current.applicationContext
+    val connectivityObserver = remember(appContext) { NetworkConnectivityObserver(appContext) }
+    DisposableEffect(connectivityObserver) {
+        connectivityObserver.start()
+        onDispose { connectivityObserver.stop() }
+    }
+    val isOnline by connectivityObserver.isOnline.collectAsStateWithLifecycle()
+    OfflineConnectivityBanner(isOnline = isOnline)
+}
+
+@Composable
+private fun ConversationNotificationWatcher(
+    chatsVm: com.example.ui.viewmodel.ChatsViewModel,
+    currentUser: UserProfile,
+    activeChatConversationId: String?,
+    isAppForeground: Boolean,
+    appLanguage: AppLanguage,
+) {
+    val context = LocalContext.current.applicationContext
+    val uid = currentUser.uid
+    val rawConversations by chatsVm.rawConversationsList.collectAsStateWithLifecycle()
+    val hasLoadedConversations by chatsVm.hasLoadedConversations.collectAsStateWithLifecycle()
+
+    val seenMessageTimestamps = remember(uid) { mutableMapOf<String, Long>() }
+    var hasSeededConversations by remember(uid) { mutableStateOf(false) }
+
+    LaunchedEffect(
+        hasLoadedConversations,
+        rawConversations,
+        currentUser.blockedUids,
+        activeChatConversationId,
+        isAppForeground,
+        appLanguage,
+    ) {
+        if (!hasLoadedConversations) return@LaunchedEffect
+        if (!hasSeededConversations) {
+            rawConversations.forEach { conv ->
+                val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
+                seenMessageTimestamps[conv.id] = ts
+            }
+            hasSeededConversations = true
+            return@LaunchedEffect
+        }
+
+        val isBangla = appLanguage == AppLanguage.BANGLA
+        rawConversations.forEach { conv ->
+            val msgTime = conv.lastMessageAt?.toDate()?.time ?: 0L
+            val previousTime = seenMessageTimestamps[conv.id] ?: 0L
+            if (msgTime > previousTime) {
+                seenMessageTimestamps[conv.id] = msgTime
+                val isBlockedSender = currentUser.hasBlocked(conv.lastMessageSenderId) ||
+                    (!conv.isGroup() && currentUser.hasBlocked(conv.directPartnerUid(uid)))
+                if (shouldNotifyInAppMessage(
+                        conversation = conv,
+                        currentUserId = uid,
+                        isAppForeground = isAppForeground,
+                        activeChatConversationId = activeChatConversationId,
+                        isBlockedSender = isBlockedSender,
+                    )
+                ) {
+                    val senderFirst = conv.memberNames[conv.lastMessageSenderId]
+                        ?.trim()
+                        ?.substringBefore(" ")
+                        .orEmpty()
+                    val preview = if (conv.isGroup() && senderFirst.isNotBlank()) {
+                        "$senderFirst: ${conv.lastMessageText}"
+                    } else {
+                        conv.lastMessageText
+                    }
+                    FaizoNotificationHelper.showMessageNotification(
+                        context = context,
+                        conversationId = conv.id,
+                        title = conv.displayTitle(uid, isBangla),
+                        previewText = preview,
+                        isBangla = isBangla,
+                    )
+                }
+            }
+        }
     }
 }

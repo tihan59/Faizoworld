@@ -257,8 +257,14 @@ object ChatImageCodec {
     private fun cacheKeyForBase64(base64: String): String {
         val len = base64.length
         val head = base64.take(32)
+        val mid = if (len > 96) {
+            val midStart = (len / 2) - 16
+            base64.substring(midStart, midStart + 32)
+        } else {
+            ""
+        }
         val tail = base64.takeLast(32)
-        return "$len:${base64.hashCode()}:$head:$tail"
+        return "$len:$head:$mid:$tail"
     }
 
     fun getCachedImageBitmap(base64: String?): ImageBitmap? {
@@ -271,13 +277,13 @@ object ChatImageCodec {
         val key = cacheKeyForBase64(base64)
         imageBitmapCache.get(key)?.let { return it }
         val decoded = withContext(Dispatchers.Default) {
-            decodeBase64ToBitmap(base64)?.asImageBitmap()
+            decodeBase64ToBitmap(base64, maxDisplayEdgePx = MAX_IMAGE_EDGE_PX)?.asImageBitmap()
         } ?: return null
         imageBitmapCache.put(key, decoded)
         return decoded
     }
 
-    fun decodeBase64ToBitmap(base64: String): Bitmap? {
+    fun decodeBase64ToBitmap(base64: String, maxDisplayEdgePx: Int = 0): Bitmap? {
         if (isRemoteUrl(base64)) return null
         val payload = base64.trim().let { raw ->
             val markerIdx = raw.indexOf(";base64,")
@@ -290,7 +296,21 @@ object ChatImageCodec {
         if (payload.isBlank()) return null
         return try {
             val bytes = Base64.decode(payload, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (maxDisplayEdgePx > 0) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sampleSize = 1
+                while (
+                    bounds.outWidth / sampleSize > maxDisplayEdgePx ||
+                    bounds.outHeight / sampleSize > maxDisplayEdgePx
+                ) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            } else {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
         } catch (e: Exception) {
             Log.w(MEDIA_TAG, "Failed to decode photo bytes", e)
             null

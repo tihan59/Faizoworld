@@ -137,13 +137,10 @@ fun PresenceStatusDot(
 
 @Composable
 fun rememberDecodedBase64Image(data: String?): ImageBitmap? {
+    if (data.isNullOrBlank() || ChatImageCodec.isRemoteUrl(data)) return null
     val cached = remember(data) { ChatImageCodec.getCachedImageBitmap(data) }
     val image by produceState(initialValue = cached, key1 = data) {
-        value = if (data.isNullOrBlank() || ChatImageCodec.isRemoteUrl(data)) {
-            null
-        } else {
-            ChatImageCodec.decodeBase64ToImageBitmapCached(data)
-        }
+        value = cached ?: ChatImageCodec.decodeBase64ToImageBitmapCached(data)
     }
     return image
 }
@@ -241,7 +238,7 @@ fun SoftElevatedCard(
             shape = shape,
             color = containerColor,
             tonalElevation = 1.dp,
-            shadowElevation = 1.dp,
+            shadowElevation = 0.dp,
             border = border,
         ) {
             Column(content = content)
@@ -252,7 +249,7 @@ fun SoftElevatedCard(
             shape = shape,
             color = containerColor,
             tonalElevation = 1.dp,
-            shadowElevation = 1.dp,
+            shadowElevation = 0.dp,
             border = border,
         ) {
             Column(content = content)

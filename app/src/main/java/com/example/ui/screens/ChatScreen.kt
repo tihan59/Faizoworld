@@ -7,12 +7,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -41,6 +36,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -51,7 +47,6 @@ import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AddReaction
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -97,6 +92,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -107,6 +103,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -197,6 +194,7 @@ import com.example.ui.theme.ErrorRose
 import com.example.ui.theme.rememberAppStrings
 import com.example.ui.viewmodel.ChatDetailViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.webrtc.PeerConnection
 
@@ -208,6 +206,7 @@ fun ChatScreen(
     viewModel: ChatDetailViewModel,
     currentUser: UserProfile,
     allConversations: List<Conversation> = emptyList(),
+    getAllConversations: (() -> List<Conversation>)? = null,
     quietFocusEnabled: Boolean = false,
     initialHighlightMessageId: String? = null,
     autoAcceptCallId: String? = null,
@@ -238,18 +237,10 @@ fun ChatScreen(
     val pendingUploads by viewModel.pendingUploads.collectAsStateWithLifecycle()
     val isSubmittingReport by viewModel.isSubmittingReport.collectAsStateWithLifecycle()
     val actionNotice by viewModel.actionNotice.collectAsStateWithLifecycle()
-    val composerText by viewModel.composerText.collectAsStateWithLifecycle()
-    val editingMessage by viewModel.editingMessage.collectAsStateWithLifecycle()
-    val isSending by viewModel.isSending.collectAsStateWithLifecycle()
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val translations by viewModel.translations.collectAsStateWithLifecycle()
     val translatingIds by viewModel.translatingIds.collectAsStateWithLifecycle()
-    val banglishAssist by viewModel.banglishAssist.collectAsStateWithLifecycle()
-    val isAssistingBanglish by viewModel.isAssistingBanglish.collectAsStateWithLifecycle()
     val isDetectingMood by viewModel.isDetectingMood.collectAsStateWithLifecycle()
-    val replyAnchor by viewModel.replyAnchor.collectAsStateWithLifecycle()
-    val isTempNoteSelected by viewModel.isTempNoteSelected.collectAsStateWithLifecycle()
-    val tempNoteTtlSeconds by viewModel.tempNoteTtlSeconds.collectAsStateWithLifecycle()
     val peerPresenceMap by viewModel.peerPresenceMap.collectAsStateWithLifecycle()
 
     val conversation = (convState as? UiState.Success)?.data
@@ -336,7 +327,6 @@ fun ChatScreen(
     val activeAudioRoute by callAudioController.activeAudioRoute.collectAsStateWithLifecycle()
     val playingMessageId by voicePlayer.playingMessageId.collectAsStateWithLifecycle()
     val isVoicePaused by voicePlayer.isPaused.collectAsStateWithLifecycle()
-    val playbackProgress by voicePlayer.progress.collectAsStateWithLifecycle()
     val cleanedExpiredNoteIds = remember(conversation?.id) { mutableStateOf(emptySet<String>()) }
     var previousOnlineState by remember { mutableStateOf(isOnline) }
 
@@ -346,7 +336,6 @@ fun ChatScreen(
     var showMoodSheet by remember { mutableStateOf(false) }
     var showGroupSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
-    var showAttachMenu by remember { mutableStateOf(false) }
     var showInChatSearch by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
     var activeSearchIndex by remember { mutableIntStateOf(0) }
@@ -782,15 +771,6 @@ fun ChatScreen(
         }
     }
 
-    val sendCurrentMessage: () -> Unit = {
-        if (conversation != null && !isPeerBlocked && composerText.isNotBlank() && !isSending) {
-            viewModel.sendMessage(
-                conversation = conversation,
-                senderName = currentUser.name,
-            )
-        }
-    }
-
     val searchMatches = remember(fullNonExpiredMessages, inChatQuery) {
         val q = inChatQuery.trim()
         if (q.isBlank()) emptyList()
@@ -991,51 +971,42 @@ fun ChatScreen(
                                         partnerPresence?.statusLabel(strings.isBangla, presenceNowMillis) ?: strings.offlineLabel
                                     }
 
-                                    AnimatedContent(
-                                        targetState = typingLabel,
-                                        transitionSpec = {
-                                            fadeIn(animationSpec = tween(180)) togetherWith
-                                                fadeOut(animationSpec = tween(150))
-                                        },
-                                        label = "chat_header_subtitle",
-                                    ) { activeTyping ->
-                                        if (activeTyping != null) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.testTag("chat_typing_indicator"),
-                                            ) {
-                                                AnimatedTypingDots(
-                                                    color = moodPalette.accent,
-                                                    dotSize = 5.dp,
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = activeTyping,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = moodPalette.accent,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        } else {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.testTag("chat_presence_status"),
-                                            ) {
-                                                PresenceStatusDot(
-                                                    isOnline = isAnyPeerOnline,
-                                                    size = 7.dp,
-                                                )
-                                                Spacer(Modifier.width(5.dp))
-                                                Text(
-                                                    text = "$presenceText • $moodLabel",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (isAnyPeerOnline) Color(0xFF047857) else moodPalette.accent,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
+                                    if (typingLabel != null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.testTag("chat_typing_indicator"),
+                                        ) {
+                                            AnimatedTypingDots(
+                                                color = moodPalette.accent,
+                                                dotSize = 5.dp,
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = typingLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = moodPalette.accent,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.testTag("chat_presence_status"),
+                                        ) {
+                                            PresenceStatusDot(
+                                                isOnline = isAnyPeerOnline,
+                                                size = 7.dp,
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = "$presenceText • $moodLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isAnyPeerOnline) Color(0xFF047857) else moodPalette.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
                                 }
@@ -1416,434 +1387,77 @@ fun ChatScreen(
             }
         },
         bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp,
-                shadowElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding(),
-                ) {
-                    val bannerNoticeText = actionNotice ?: if (copiedNoticeVisible) strings.messageCopiedNotice else null
-                    if (bannerNoticeText != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    copiedNoticeVisible = false
-                                    viewModel.clearActionNotice()
-                                },
-                        ) {
-                            Text(
-                                text = bannerNoticeText,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                            )
-                        }
-                    }
-
-                    if (actionError != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { viewModel.clearError() },
-                        ) {
-                            Text(
-                                text = "${actionError.orEmpty()} (${strings.tapToDismiss})",
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
-
-                    if (isPeerBlocked && !partnerUid.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .testTag("blocked_user_banner"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Block,
-                                contentDescription = null,
-                                tint = ErrorRose,
-                            )
-                            Text(
-                                text = strings.blockedUserBanner,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedButton(
-                                onClick = { onSetUserBlocked(partnerUid, false) },
-                                modifier = Modifier.minimumInteractiveComponentSize(),
-                            ) {
-                                Text(strings.unblockAction)
+            ChatComposerSection(
+                viewModel = viewModel,
+                conversation = conversation,
+                currentUserName = currentUser.name,
+                moodPalette = moodPalette,
+                quietFocusEnabled = quietFocusEnabled,
+                isPeerBlocked = isPeerBlocked,
+                partnerUid = partnerUid,
+                actionNotice = actionNotice,
+                actionError = actionError,
+                copiedNoticeVisible = copiedNoticeVisible,
+                onDismissCopiedNotice = { copiedNoticeVisible = false },
+                isRecordingVoice = isRecordingVoice,
+                recordingSeconds = recordingSeconds,
+                recordingAmplitude = recordingAmplitude,
+                onStartVoiceRecording = {
+                    if (conversation != null) {
+                        ensureMicPermission {
+                            if (voiceRecorder.start()) {
+                                isRecordingVoice = true
+                            } else {
+                                viewModel.setActionError(strings.micPermissionRequired)
                             }
                         }
+                    }
+                },
+                onCancelVoiceRecording = {
+                    voiceRecorder.cancel()
+                    isRecordingVoice = false
+                },
+                onFinishVoiceRecording = {
+                    isRecordingVoice = false
+                    val encoded = voiceRecorder.stopAndEncodeBase64()
+                    if (encoded != null && conversation != null) {
+                        viewModel.sendVoiceNote(
+                            conversation = conversation,
+                            senderName = currentUser.name,
+                            base64Audio = encoded.first,
+                            durationSec = encoded.second,
+                            context = context,
+                        )
                     } else {
-                        // Editing Message Preview Banner
-                        val activeEdit = editingMessage
-                        if (activeEdit != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("editing_message_banner"),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = strings.editingMessageLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Text(
-                                            text = activeEdit.text,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = viewModel::cancelEditingMessage,
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .testTag("cancel_edit_button"),
-                                    ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = strings.cancel, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        // Active Reply Context Anchor Preview
-                        val replyingTo = replyAnchor
-                        if (replyingTo != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Reply,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${strings.replyingToPrefix} ${replyingTo.senderName}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Text(
-                                            text = replyingTo.text,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.setReplyAnchor(null) },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = strings.cancel, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        // Natural Banglish-to-Bangla/English Draft Assistant
-                        BanglishAssistPanel(
-                            result = banglishAssist,
-                            isLoading = isAssistingBanglish,
-                            onSelectSuggestion = viewModel::applyBanglishSuggestion,
-                            onDismiss = viewModel::clearBanglishAssist,
-                        )
-
-                        // Quiet Focus & Auto-Fading Temporary Note Bar
-                        QuietFocusAndTempNoteBar(
-                            quietFocusEnabled = quietFocusEnabled,
-                            isTempNoteSelected = isTempNoteSelected,
-                            tempTtlSeconds = tempNoteTtlSeconds,
-                            onToggleTempNote = viewModel::setTempNoteSelected,
-                            onSelectTtl = viewModel::setTempNoteTtlSeconds,
-                        )
-
-                        if (isRecordingVoice) {
-                            VoiceRecordingComposerBar(
-                                elapsedSeconds = recordingSeconds,
-                                amplitude = recordingAmplitude,
-                                onCancel = {
-                                    voiceRecorder.cancel()
-                                    isRecordingVoice = false
-                                },
-                                onSend = {
-                                    isRecordingVoice = false
-                                    val encoded = voiceRecorder.stopAndEncodeBase64()
-                                    if (encoded != null && conversation != null) {
-                                        viewModel.sendVoiceNote(
-                                            conversation = conversation,
-                                            senderName = currentUser.name,
-                                            base64Audio = encoded.first,
-                                            durationSec = encoded.second,
-                                            context = context,
-                                        )
-                                    } else {
-                                        viewModel.setActionError(strings.voiceTooShortError)
-                                    }
-                                },
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                // Gallery Photo Picker Button (Zero storage permissions)
-                                IconButton(
-                                    onClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    enabled = conversation != null && !isSending && editingMessage == null,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("attach_photo_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PhotoLibrary,
-                                        contentDescription = strings.galleryPhotoDesc,
-                                        tint = moodPalette.accent,
-                                    )
-                                }
-
-                                // Plus menu: Camera, Video, PDF / Document (Zero storage permissions)
-                                Box {
-                                    IconButton(
-                                        onClick = { showAttachMenu = true },
-                                        enabled = conversation != null && !isSending && editingMessage == null,
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("attach_more_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = strings.attachMediaDesc,
-                                            tint = moodPalette.accent,
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = showAttachMenu,
-                                        onDismissRequest = { showAttachMenu = false },
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text(strings.takeCameraPhoto) },
-                                            leadingIcon = {
-                                                Icon(Icons.Rounded.PhotoCamera, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                showAttachMenu = false
-                                                ensureCameraPermission {
-                                                    try {
-                                                        val (camUri, _) = ChatImageCodec.createCameraPhotoUri(context)
-                                                        pendingCameraUri = camUri
-                                                        takePictureLauncher.launch(camUri)
-                                                    } catch (_: Exception) {
-                                                        viewModel.setActionError(strings.cameraUnavailableError)
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("camera_photo_button"),
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(strings.attachVideoLabel) },
-                                            leadingIcon = {
-                                                Icon(Icons.Rounded.Movie, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                showAttachMenu = false
-                                                videoPickerLauncher.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                                )
-                                            },
-                                            modifier = Modifier.testTag("attach_video_button"),
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(strings.attachDocumentLabel) },
-                                            leadingIcon = {
-                                                Icon(Icons.Rounded.Description, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                showAttachMenu = false
-                                                documentPickerLauncher.launch(
-                                                    arrayOf("application/pdf", "*/*")
-                                                )
-                                            },
-                                            modifier = Modifier.testTag("attach_document_button"),
-                                        )
-                                    }
-                                }
-
-                                OutlinedTextField(
-                                    value = composerText,
-                                    onValueChange = viewModel::updateComposerText,
-                                    placeholder = {
-                                        Text(
-                                            if (isTempNoteSelected) strings.tempComposerPlaceholder
-                                            else strings.composerPlaceholder
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (composerText.isNotBlank()) {
-                                                IconButton(
-                                                    onClick = viewModel::assistBanglishDraft,
-                                                    enabled = !isAssistingBanglish,
-                                                    modifier = Modifier.testTag("banglish_assist_button"),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Translate,
-                                                        contentDescription = strings.banglishPanelTitle,
-                                                        tint = moodPalette.accent,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                }
-                                            } else if (editingMessage == null) {
-                                                IconButton(
-                                                    onClick = { viewModel.setTempNoteSelected(!isTempNoteSelected) },
-                                                    modifier = Modifier.testTag("temp_note_toggle_button"),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Timer,
-                                                        contentDescription = strings.tempNoteLabel,
-                                                        tint = if (isTempNoteSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    },
-                                    maxLines = 4,
-                                    shape = RoundedCornerShape(24.dp),
-                                    keyboardOptions = KeyboardOptions(
-                                        capitalization = KeyboardCapitalization.Sentences,
-                                        imeAction = ImeAction.Send,
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onSend = { sendCurrentMessage() },
-                                    ),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("message_input"),
-                                )
-
-                                val hasDraft = composerText.isNotBlank()
-                                if (hasDraft || editingMessage != null) {
-                                    val canSend = hasDraft && !isSending && conversation != null
-                                    IconButton(
-                                        onClick = sendCurrentMessage,
-                                        enabled = canSend,
-                                        modifier = Modifier
-                                            .size(50.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(moodPalette.sentStart, moodPalette.sentEnd)
-                                                )
-                                            )
-                                            .testTag("send_message_button"),
-                                    ) {
-                                        if (isSending) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                color = Color.White,
-                                                strokeWidth = 2.dp,
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = if (editingMessage != null) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Send,
-                                                contentDescription = if (editingMessage != null) strings.saveEditDesc else strings.sendMessageDesc,
-                                                tint = Color.White,
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    IconButton(
-                                        onClick = {
-                                            if (conversation != null) {
-                                                ensureMicPermission {
-                                                    if (voiceRecorder.start()) {
-                                                        isRecordingVoice = true
-                                                    } else {
-                                                        viewModel.setActionError(strings.micPermissionRequired)
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        enabled = conversation != null && !isSending,
-                                        modifier = Modifier
-                                            .size(50.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(moodPalette.sentStart, moodPalette.sentEnd)
-                                                )
-                                            )
-                                            .testTag("record_voice_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Mic,
-                                            contentDescription = strings.recordVoiceDesc,
-                                            tint = Color.White,
-                                        )
-                                    }
-                                }
-                            }
+                        viewModel.setActionError(strings.voiceTooShortError)
+                    }
+                },
+                onPickPhotoClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onTakeCameraPhotoClick = {
+                    ensureCameraPermission {
+                        try {
+                            val (camUri, _) = ChatImageCodec.createCameraPhotoUri(context)
+                            pendingCameraUri = camUri
+                            takePictureLauncher.launch(camUri)
+                        } catch (_: Exception) {
+                            viewModel.setActionError(strings.cameraUnavailableError)
                         }
                     }
-                }
-            }
+                },
+                onPickVideoClick = {
+                    videoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                },
+                onPickDocumentClick = {
+                    documentPickerLauncher.launch(arrayOf("application/pdf", "*/*"))
+                },
+                onSetUserBlocked = onSetUserBlocked,
+            )
         },
     ) { innerPadding ->
         val backgroundColor = MaterialTheme.colorScheme.background
@@ -1992,14 +1606,6 @@ fun ChatScreen(
                                         1f
                                     }
 
-                                    val saveableMediaKind = when (msg.resolvedType()) {
-                                        MessageType.IMAGE -> DeviceMediaKind.IMAGE
-                                        MessageType.VIDEO -> DeviceMediaKind.VIDEO
-                                        MessageType.FILE -> DeviceMediaKind.DOCUMENT
-                                        MessageType.VOICE -> DeviceMediaKind.VOICE
-                                        else -> null
-                                    }
-
                                     MessageBubbleRow(
                                         message = msg,
                                         isMine = isMine,
@@ -2018,83 +1624,15 @@ fun ChatScreen(
                                         bubbleAlpha = fadeAlpha,
                                         isActiveVoice = playingMessageId == msg.id,
                                         isPlayingVoice = playingMessageId == msg.id && !isVoicePaused,
-                                        voiceProgress = if (playingMessageId == msg.id) playbackProgress else 0f,
+                                        voiceProgressFlow = if (playingMessageId == msg.id) voicePlayer.progress else null,
                                         translatedText = translations[msg.id],
                                         isTranslating = translatingIds.contains(msg.id),
-                                        showReactionPicker = activeReactionTargetId == msg.id,
-                                        onToggleReactionPicker = {
-                                            activeReactionTargetId = if (activeReactionTargetId == msg.id) null else msg.id
-                                        },
-                                        onDismissReactionPicker = {
-                                            if (activeReactionTargetId == msg.id) activeReactionTargetId = null
-                                        },
+                                        onOpenActions = { activeReactionTargetId = msg.id },
                                         onSelectReaction = { emoji ->
-                                            activeReactionTargetId = null
                                             viewModel.toggleReaction(msg, emoji)
                                         },
                                         onTranslateClick = { viewModel.translateOrToggleMessage(msg) },
                                         onReplyClick = { viewModel.setReplyAnchor(msg) },
-                                        onStarClick = if (msg.resolvedType() != MessageType.CALL_LOG && !msg.isTemporaryNote()) {
-                                            {
-                                                activeReactionTargetId = null
-                                                viewModel.toggleMessageStar(msg)
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onSaveMediaClick = if (saveableMediaKind != null && !msg.mediaData.isNullOrBlank()) {
-                                            {
-                                                activeReactionTargetId = null
-                                                saveMediaToDevice(msg.mediaData, saveableMediaKind, msg.fileName)
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onReportClick = if (!isMine && msg.senderId.isNotBlank() && msg.resolvedType() != MessageType.CALL_LOG) {
-                                            {
-                                                activeReactionTargetId = null
-                                                reportTarget = msg.senderId to msg
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onCopyClick = if (msg.text.isNotBlank()) {
-                                            {
-                                                activeReactionTargetId = null
-                                                clipboardManager.setText(AnnotatedString(msg.text))
-                                                copiedNoticeVisible = true
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onEditClick = if (msg.canEdit(currentUser.uid)) {
-                                            {
-                                                activeReactionTargetId = null
-                                                viewModel.startEditingMessage(msg)
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onForwardClick = if (msg.resolvedType() != MessageType.CALL_LOG && !msg.isTemporaryNote()) {
-                                            {
-                                                activeReactionTargetId = null
-                                                forwardingMessage = msg
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onDeleteClick = if (msg.canDelete(currentUser.uid)) {
-                                            {
-                                                activeReactionTargetId = null
-                                                deletingMessageConfirm = msg
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onPinAnchorClick = {
-                                            activeReactionTargetId = null
-                                            viewModel.pinContextAnchor(msg)
-                                        },
                                         onJumpToReply = jumpToMessageId,
                                         onOpenPhoto = { b64, caption -> lightboxMedia = b64 to caption },
                                         onOpenVideo = { videoUrl, title -> videoDialogMedia = videoUrl to title },
@@ -2198,7 +1736,7 @@ fun ChatScreen(
             MediaCaptionPreviewDialog(
                 uri = mediaUri,
                 isVideo = isVideo,
-                initialCaption = composerText,
+                initialCaption = viewModel.composerText.value,
                 onConfirm = { caption ->
                     pendingMediaCaption = null
                     if (isVideo) {
@@ -2322,8 +1860,11 @@ fun ChatScreen(
 
     val pendingForward = forwardingMessage
     if (pendingForward != null && conversation != null) {
+        val forwardTargets = remember(pendingForward) {
+            getAllConversations?.invoke() ?: allConversations
+        }
         ForwardConversationPickerSheet(
-            conversations = allConversations,
+            conversations = forwardTargets,
             currentConversationId = conversation.id,
             currentUserId = currentUser.uid,
             onSelectConversation = { targetConv ->
@@ -2336,6 +1877,86 @@ fun ChatScreen(
                 }
             },
             onDismiss = { forwardingMessage = null },
+        )
+    }
+
+    val activeActionMessage = activeReactionTargetId?.let { targetId ->
+        visibleMessages.firstOrNull { it.id == targetId }
+    }
+    if (activeActionMessage != null && conversation != null) {
+        val actionMsgType = activeActionMessage.resolvedType()
+        val isMineAction = activeActionMessage.senderId == currentUser.uid
+        val saveableKind = when (actionMsgType) {
+            MessageType.IMAGE -> DeviceMediaKind.IMAGE
+            MessageType.VIDEO -> DeviceMediaKind.VIDEO
+            MessageType.FILE -> DeviceMediaKind.DOCUMENT
+            MessageType.VOICE -> DeviceMediaKind.VOICE
+            else -> null
+        }
+        MessageActionsBottomSheet(
+            message = activeActionMessage,
+            isStarred = activeActionMessage.isStarredBy(currentUser.uid),
+            currentUserReaction = activeActionMessage.reactions[currentUser.uid],
+            moodPalette = moodPalette,
+            onSelectReaction = { emoji ->
+                activeReactionTargetId = null
+                viewModel.toggleReaction(activeActionMessage, emoji)
+            },
+            onDeleteClick = if (activeActionMessage.canDelete(currentUser.uid)) {
+                {
+                    activeReactionTargetId = null
+                    deletingMessageConfirm = activeActionMessage
+                }
+            } else null,
+            onEditClick = if (activeActionMessage.canEdit(currentUser.uid)) {
+                {
+                    activeReactionTargetId = null
+                    viewModel.startEditingMessage(activeActionMessage)
+                }
+            } else null,
+            onReplyClick = {
+                activeReactionTargetId = null
+                viewModel.setReplyAnchor(activeActionMessage)
+            },
+            onCopyClick = if (activeActionMessage.text.isNotBlank()) {
+                {
+                    activeReactionTargetId = null
+                    clipboardManager.setText(AnnotatedString(activeActionMessage.text))
+                    copiedNoticeVisible = true
+                }
+            } else null,
+            onForwardClick = if (actionMsgType != MessageType.CALL_LOG && !activeActionMessage.isTemporaryNote()) {
+                {
+                    activeReactionTargetId = null
+                    forwardingMessage = activeActionMessage
+                }
+            } else null,
+            onStarClick = if (actionMsgType != MessageType.CALL_LOG && !activeActionMessage.isTemporaryNote()) {
+                {
+                    activeReactionTargetId = null
+                    viewModel.toggleMessageStar(activeActionMessage)
+                }
+            } else null,
+            onSaveMediaClick = if (saveableKind != null && !activeActionMessage.mediaData.isNullOrBlank()) {
+                {
+                    activeReactionTargetId = null
+                    saveMediaToDevice(activeActionMessage.mediaData, saveableKind, activeActionMessage.fileName)
+                }
+            } else null,
+            onPinAnchorClick = {
+                activeReactionTargetId = null
+                viewModel.pinContextAnchor(activeActionMessage)
+            },
+            onReportClick = if (!isMineAction &&
+                activeActionMessage.senderId.isNotBlank() &&
+                actionMsgType != MessageType.CALL_LOG
+            ) {
+                {
+                    activeReactionTargetId = null
+                    reportTarget = activeActionMessage.senderId to activeActionMessage
+                }
+            } else null,
+            onDismiss = { activeReactionTargetId = null },
         )
     }
 
@@ -2493,6 +2114,643 @@ internal fun shouldKeepOrOpenCallModal(
     return currentlyShowing
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatComposerSection(
+    viewModel: ChatDetailViewModel,
+    conversation: Conversation?,
+    currentUserName: String,
+    moodPalette: ChatMoodPalette,
+    quietFocusEnabled: Boolean,
+    isPeerBlocked: Boolean,
+    partnerUid: String?,
+    actionNotice: String?,
+    actionError: String?,
+    copiedNoticeVisible: Boolean,
+    onDismissCopiedNotice: () -> Unit,
+    isRecordingVoice: Boolean,
+    recordingSeconds: Long,
+    recordingAmplitude: Float,
+    onStartVoiceRecording: () -> Unit,
+    onCancelVoiceRecording: () -> Unit,
+    onFinishVoiceRecording: () -> Unit,
+    onPickPhotoClick: () -> Unit,
+    onTakeCameraPhotoClick: () -> Unit,
+    onPickVideoClick: () -> Unit,
+    onPickDocumentClick: () -> Unit,
+    onSetUserBlocked: (targetUid: String, blocked: Boolean) -> Unit,
+) {
+    val strings = rememberAppStrings()
+    val composerText by viewModel.composerText.collectAsStateWithLifecycle()
+    val editingMessage by viewModel.editingMessage.collectAsStateWithLifecycle()
+    val isSending by viewModel.isSending.collectAsStateWithLifecycle()
+    val banglishAssist by viewModel.banglishAssist.collectAsStateWithLifecycle()
+    val isAssistingBanglish by viewModel.isAssistingBanglish.collectAsStateWithLifecycle()
+    val replyAnchor by viewModel.replyAnchor.collectAsStateWithLifecycle()
+    val isTempNoteSelected by viewModel.isTempNoteSelected.collectAsStateWithLifecycle()
+    val tempNoteTtlSeconds by viewModel.tempNoteTtlSeconds.collectAsStateWithLifecycle()
+    var showAttachMenu by remember { mutableStateOf(false) }
+
+    val sendCurrentMessage: () -> Unit = {
+        if (conversation != null && !isPeerBlocked && composerText.isNotBlank() && !isSending) {
+            viewModel.sendMessage(
+                conversation = conversation,
+                senderName = currentUserName,
+            )
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            )
+            val bannerNoticeText = actionNotice ?: if (copiedNoticeVisible) strings.messageCopiedNotice else null
+            if (bannerNoticeText != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismissCopiedNotice()
+                            viewModel.clearActionNotice()
+                        },
+                ) {
+                    Text(
+                        text = bannerNoticeText,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                    )
+                }
+            }
+
+            if (actionError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.clearError() },
+                ) {
+                    Text(
+                        text = "${actionError} (${strings.tapToDismiss})",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            if (isPeerBlocked && !partnerUid.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("blocked_user_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Block,
+                        contentDescription = null,
+                        tint = ErrorRose,
+                    )
+                    Text(
+                        text = strings.blockedUserBanner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = { onSetUserBlocked(partnerUid, false) },
+                        modifier = Modifier.minimumInteractiveComponentSize(),
+                    ) {
+                        Text(strings.unblockAction)
+                    }
+                }
+            } else {
+                val activeEdit = editingMessage
+                if (activeEdit != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editing_message_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.editingMessageLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = activeEdit.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = viewModel::cancelEditingMessage,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("cancel_edit_button"),
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = strings.cancel, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                val replyingTo = replyAnchor
+                if (replyingTo != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Reply,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${strings.replyingToPrefix} ${replyingTo.senderName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = replyingTo.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.setReplyAnchor(null) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = strings.cancel, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                BanglishAssistPanel(
+                    result = banglishAssist,
+                    isLoading = isAssistingBanglish,
+                    onSelectSuggestion = viewModel::applyBanglishSuggestion,
+                    onDismiss = viewModel::clearBanglishAssist,
+                )
+
+                QuietFocusAndTempNoteBar(
+                    quietFocusEnabled = quietFocusEnabled,
+                    isTempNoteSelected = isTempNoteSelected,
+                    tempTtlSeconds = tempNoteTtlSeconds,
+                    onToggleTempNote = viewModel::setTempNoteSelected,
+                    onSelectTtl = viewModel::setTempNoteTtlSeconds,
+                )
+
+                if (isRecordingVoice) {
+                    VoiceRecordingComposerBar(
+                        elapsedSeconds = recordingSeconds,
+                        amplitude = recordingAmplitude,
+                        onCancel = onCancelVoiceRecording,
+                        onSend = onFinishVoiceRecording,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        IconButton(
+                            onClick = onPickPhotoClick,
+                            enabled = conversation != null && !isSending && editingMessage == null,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("attach_photo_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = strings.galleryPhotoDesc,
+                                tint = moodPalette.accent,
+                            )
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { showAttachMenu = true },
+                                enabled = conversation != null && !isSending && editingMessage == null,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("attach_more_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = strings.attachMediaDesc,
+                                    tint = moodPalette.accent,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.takeCameraPhoto) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.PhotoCamera, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onTakeCameraPhotoClick()
+                                    },
+                                    modifier = Modifier.testTag("camera_photo_button"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.attachVideoLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Movie, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onPickVideoClick()
+                                    },
+                                    modifier = Modifier.testTag("attach_video_button"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.attachDocumentLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Description, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onPickDocumentClick()
+                                    },
+                                    modifier = Modifier.testTag("attach_document_button"),
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = composerText,
+                            onValueChange = viewModel::updateComposerText,
+                            placeholder = {
+                                Text(
+                                    if (isTempNoteSelected) strings.tempComposerPlaceholder
+                                    else strings.composerPlaceholder
+                                )
+                            },
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (composerText.isNotBlank()) {
+                                        IconButton(
+                                            onClick = viewModel::assistBanglishDraft,
+                                            enabled = !isAssistingBanglish,
+                                            modifier = Modifier.testTag("banglish_assist_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Translate,
+                                                contentDescription = strings.banglishPanelTitle,
+                                                tint = moodPalette.accent,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    } else if (editingMessage == null) {
+                                        IconButton(
+                                            onClick = { viewModel.setTempNoteSelected(!isTempNoteSelected) },
+                                            modifier = Modifier.testTag("temp_note_toggle_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Timer,
+                                                contentDescription = strings.tempNoteLabel,
+                                                tint = if (isTempNoteSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(24.dp),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Send,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onSend = { sendCurrentMessage() },
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("message_input"),
+                        )
+
+                        val sendBtnBrush = remember(moodPalette.sentStart, moodPalette.sentEnd) {
+                            Brush.linearGradient(listOf(moodPalette.sentStart, moodPalette.sentEnd))
+                        }
+                        val hasDraft = composerText.isNotBlank()
+                        if (hasDraft || editingMessage != null) {
+                            val canSend = hasDraft && !isSending && conversation != null
+                            IconButton(
+                                onClick = sendCurrentMessage,
+                                enabled = canSend,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(CircleShape)
+                                    .background(sendBtnBrush)
+                                    .testTag("send_message_button"),
+                            ) {
+                                if (isSending) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (editingMessage != null) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = if (editingMessage != null) strings.saveEditDesc else strings.sendMessageDesc,
+                                        tint = Color.White,
+                                    )
+                                }
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onStartVoiceRecording,
+                                enabled = conversation != null && !isSending,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(CircleShape)
+                                    .background(sendBtnBrush)
+                                    .testTag("record_voice_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = strings.recordVoiceDesc,
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageActionsBottomSheet(
+    message: ChatMessage,
+    isStarred: Boolean,
+    currentUserReaction: String?,
+    moodPalette: ChatMoodPalette,
+    onSelectReaction: (String) -> Unit,
+    onDeleteClick: (() -> Unit)?,
+    onEditClick: (() -> Unit)?,
+    onReplyClick: () -> Unit,
+    onCopyClick: (() -> Unit)?,
+    onForwardClick: (() -> Unit)?,
+    onStarClick: (() -> Unit)?,
+    onSaveMediaClick: (() -> Unit)?,
+    onPinAnchorClick: () -> Unit,
+    onReportClick: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val strings = rememberAppStrings()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val previewSnippet = remember(message.id, message.text, message.fileName, message.messageType) {
+        when (message.resolvedType()) {
+            MessageType.IMAGE -> message.text.takeIf { it.isNotBlank() && it != "Shared a photo" } ?: "📷 Photo"
+            MessageType.VOICE -> "🎤 ${strings.voiceNoteLabel}"
+            MessageType.VIDEO -> "🎥 ${message.fileName ?: message.text}"
+            MessageType.FILE -> "📎 ${message.fileName ?: message.text}"
+            else -> message.text
+        }.take(120)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .padding(bottom = 14.dp)
+                .testTag("reaction_picker_${message.id}"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (previewSnippet.isNotBlank()) {
+                Text(
+                    text = previewSnippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ReactionOptions.forEach { emoji ->
+                    val selected = currentUserReaction == emoji
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) moodPalette.accent.copy(alpha = 0.20f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            )
+                            .clickable { onSelectReaction(emoji) }
+                            .testTag("reaction_option_$emoji"),
+                    ) {
+                        Text(
+                            text = emoji,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            )
+
+            if (onDeleteClick != null) {
+                MessageSheetActionRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = strings.deleteAction,
+                    tint = ErrorRose,
+                    containerColor = ErrorRose.copy(alpha = 0.12f),
+                    testTag = "delete_message_option_${message.id}",
+                    onClick = onDeleteClick,
+                )
+            }
+            if (onEditClick != null) {
+                MessageSheetActionRow(
+                    icon = Icons.Rounded.Edit,
+                    label = strings.editAction,
+                    tint = moodPalette.accent,
+                    testTag = "edit_message_option_${message.id}",
+                    onClick = onEditClick,
+                )
+            }
+            MessageSheetActionRow(
+                icon = Icons.AutoMirrored.Rounded.Reply,
+                label = strings.replyDesc,
+                tint = MaterialTheme.colorScheme.onSurface,
+                testTag = "reply_message_option_${message.id}",
+                onClick = onReplyClick,
+            )
+            if (onCopyClick != null) {
+                MessageSheetActionRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    label = strings.copyMessageDesc,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    testTag = "copy_message_option_${message.id}",
+                    onClick = onCopyClick,
+                )
+            }
+            if (onForwardClick != null) {
+                MessageSheetActionRow(
+                    icon = Icons.AutoMirrored.Rounded.Forward,
+                    label = strings.forwardAction,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    testTag = "forward_message_option_${message.id}",
+                    onClick = onForwardClick,
+                )
+            }
+            if (onStarClick != null) {
+                MessageSheetActionRow(
+                    icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                    label = if (isStarred) strings.unstarMessageAction else strings.starMessageAction,
+                    tint = Color(0xFFD97706),
+                    testTag = "star_message_option_${message.id}",
+                    onClick = onStarClick,
+                )
+            }
+            if (onSaveMediaClick != null) {
+                MessageSheetActionRow(
+                    icon = Icons.Rounded.Download,
+                    label = strings.saveToDeviceAction,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    testTag = "save_media_option_${message.id}",
+                    onClick = onSaveMediaClick,
+                )
+            }
+            MessageSheetActionRow(
+                icon = Icons.Rounded.BookmarkAdd,
+                label = strings.pinAnchorDesc,
+                tint = MaterialTheme.colorScheme.onSurface,
+                testTag = "pin_anchor_option_${message.id}",
+                onClick = onPinAnchorClick,
+            )
+            if (onReportClick != null) {
+                MessageSheetActionRow(
+                    icon = Icons.Rounded.Flag,
+                    label = strings.reportMessageAction,
+                    tint = ErrorRose,
+                    containerColor = ErrorRose.copy(alpha = 0.08f),
+                    testTag = "report_message_option_${message.id}",
+                    onClick = onReportClick,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageSheetActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = tint,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubbleRow(
@@ -2513,23 +2771,13 @@ private fun MessageBubbleRow(
     bubbleAlpha: Float,
     isActiveVoice: Boolean = false,
     isPlayingVoice: Boolean,
-    voiceProgress: Float,
+    voiceProgressFlow: StateFlow<Float>? = null,
     translatedText: String?,
     isTranslating: Boolean,
-    showReactionPicker: Boolean,
-    onToggleReactionPicker: () -> Unit,
-    onDismissReactionPicker: () -> Unit,
+    onOpenActions: () -> Unit,
     onSelectReaction: (String) -> Unit,
     onTranslateClick: () -> Unit,
     onReplyClick: () -> Unit,
-    onStarClick: (() -> Unit)? = null,
-    onSaveMediaClick: (() -> Unit)? = null,
-    onReportClick: (() -> Unit)? = null,
-    onCopyClick: (() -> Unit)? = null,
-    onEditClick: (() -> Unit)? = null,
-    onForwardClick: (() -> Unit)? = null,
-    onDeleteClick: (() -> Unit)? = null,
-    onPinAnchorClick: () -> Unit,
     onJumpToReply: (String) -> Unit,
     onOpenPhoto: (String, String) -> Unit,
     onOpenVideo: (String, String) -> Unit,
@@ -2545,7 +2793,7 @@ private fun MessageBubbleRow(
     val msgType = message.resolvedType()
     val triggerLongPressPicker: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onToggleReactionPicker()
+        onOpenActions()
     }
 
     Column(
@@ -2599,15 +2847,13 @@ private fun MessageBubbleRow(
                 .clip(bubbleShape)
                 .combinedClickable(
                     onClick = {
-                        if (showReactionPicker) {
-                            onDismissReactionPicker()
-                        } else if (
+                        if (
                             msgType != MessageType.IMAGE &&
                             msgType != MessageType.VIDEO &&
                             msgType != MessageType.FILE &&
                             msgType != MessageType.CALL_LOG
                         ) {
-                            onToggleReactionPicker()
+                            onOpenActions()
                         }
                     },
                     onLongClick = triggerLongPressPicker,
@@ -2632,12 +2878,12 @@ private fun MessageBubbleRow(
                             remainingTempSeconds = remainingTempSeconds,
                             isActiveVoice = isActiveVoice,
                             isPlayingVoice = isPlayingVoice,
-                            voiceProgress = voiceProgress,
+                            voiceProgressFlow = voiceProgressFlow,
                             translatedText = translatedText,
                             isTranslating = isTranslating,
                             onTranslateClick = onTranslateClick,
                             onReplyClick = onReplyClick,
-                            onReactionIconClick = onToggleReactionPicker,
+                            onReactionIconClick = onOpenActions,
                             onLongPress = triggerLongPressPicker,
                             onJumpToReply = onJumpToReply,
                             onOpenPhoto = onOpenPhoto,
@@ -2670,12 +2916,12 @@ private fun MessageBubbleRow(
                         remainingTempSeconds = remainingTempSeconds,
                         isActiveVoice = isActiveVoice,
                         isPlayingVoice = isPlayingVoice,
-                        voiceProgress = voiceProgress,
+                        voiceProgressFlow = voiceProgressFlow,
                         translatedText = translatedText,
                         isTranslating = isTranslating,
                         onTranslateClick = onTranslateClick,
                         onReplyClick = onReplyClick,
-                        onReactionIconClick = onToggleReactionPicker,
+                        onReactionIconClick = onOpenActions,
                         onLongPress = triggerLongPressPicker,
                         onJumpToReply = onJumpToReply,
                         onOpenPhoto = onOpenPhoto,
@@ -2734,185 +2980,6 @@ private fun MessageBubbleRow(
                 }
             }
         }
-
-        if (showReactionPicker) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp,
-                shadowElevation = 6.dp,
-                border = BorderStroke(1.dp, moodPalette.accent.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .padding(top = 6.dp, start = if (isMine) 0.dp else 38.dp)
-                    .widthIn(max = 330.dp)
-                    .testTag("reaction_picker_${message.id}"),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        ReactionOptions.forEach { emoji ->
-                            val selected = currentUserReaction == emoji
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selected) moodPalette.accent.copy(alpha = 0.18f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable { onSelectReaction(emoji) }
-                                    .testTag("reaction_option_$emoji"),
-                            ) {
-                                Text(
-                                    text = emoji,
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 5.dp),
-                        thickness = 0.75.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (onDeleteClick != null) {
-                            MessageActionChipPill(
-                                icon = Icons.Rounded.DeleteOutline,
-                                label = strings.deleteAction,
-                                tint = ErrorRose,
-                                containerColor = ErrorRose.copy(alpha = 0.12f),
-                                onClick = onDeleteClick,
-                                testTag = "delete_message_option_${message.id}",
-                            )
-                        }
-                        if (onEditClick != null) {
-                            MessageActionChipPill(
-                                icon = Icons.Rounded.Edit,
-                                label = strings.editAction,
-                                tint = moodPalette.accent,
-                                onClick = onEditClick,
-                                testTag = "edit_message_option_${message.id}",
-                            )
-                        }
-                        MessageActionChipPill(
-                            icon = Icons.AutoMirrored.Rounded.Reply,
-                            label = strings.replyDesc,
-                            tint = moodPalette.accent,
-                            onClick = {
-                                onDismissReactionPicker()
-                                onReplyClick()
-                            },
-                            testTag = "reply_message_option_${message.id}",
-                        )
-                        if (onCopyClick != null) {
-                            MessageActionChipPill(
-                                icon = Icons.Rounded.ContentCopy,
-                                label = strings.copyMessageDesc,
-                                tint = moodPalette.accent,
-                                onClick = onCopyClick,
-                                testTag = "copy_message_option_${message.id}",
-                            )
-                        }
-                        if (onForwardClick != null) {
-                            MessageActionChipPill(
-                                icon = Icons.AutoMirrored.Rounded.Forward,
-                                label = strings.forwardAction,
-                                tint = moodPalette.accent,
-                                onClick = onForwardClick,
-                                testTag = "forward_message_option_${message.id}",
-                            )
-                        }
-                        if (onStarClick != null) {
-                            MessageActionChipPill(
-                                icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                label = if (isStarred) strings.unstarMessageAction else strings.starMessageAction,
-                                tint = Color(0xFFD97706),
-                                onClick = onStarClick,
-                                testTag = "star_message_option_${message.id}",
-                            )
-                        }
-                        if (onSaveMediaClick != null) {
-                            MessageActionChipPill(
-                                icon = Icons.Rounded.Download,
-                                label = strings.saveToDeviceAction,
-                                tint = moodPalette.accent,
-                                onClick = onSaveMediaClick,
-                                testTag = "save_media_option_${message.id}",
-                            )
-                        }
-                        MessageActionChipPill(
-                            icon = Icons.Rounded.BookmarkAdd,
-                            label = strings.pinAnchorDesc,
-                            tint = moodPalette.accent,
-                            onClick = onPinAnchorClick,
-                            testTag = "pin_anchor_option_${message.id}",
-                        )
-                        if (onReportClick != null) {
-                            MessageActionChipPill(
-                                icon = Icons.Rounded.Flag,
-                                label = strings.reportMessageAction,
-                                tint = ErrorRose,
-                                containerColor = ErrorRose.copy(alpha = 0.10f),
-                                onClick = onReportClick,
-                                testTag = "report_message_option_${message.id}",
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MessageActionChipPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: Color,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-    testTag: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-        modifier = Modifier.testTag(testTag),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = tint,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = tint,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
     }
 }
 
@@ -2927,7 +2994,7 @@ private fun MessageBubbleInner(
     remainingTempSeconds: Long?,
     isActiveVoice: Boolean = false,
     isPlayingVoice: Boolean,
-    voiceProgress: Float,
+    voiceProgressFlow: StateFlow<Float>? = null,
     translatedText: String?,
     isTranslating: Boolean,
     onTranslateClick: () -> Unit,
@@ -2944,6 +3011,7 @@ private fun MessageBubbleInner(
     val strings = rememberAppStrings()
     val textColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
     val metaColor = if (isMine) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val pillBg = if (isMine) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
 
     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
         if (message.isForwarded()) {
@@ -2956,7 +3024,6 @@ private fun MessageBubbleInner(
             )
         }
 
-        // Quoted Context Reply Anchor
         if (message.hasReplyAnchor()) {
             Surface(
                 color = if (isMine) Color.White.copy(alpha = 0.16f)
@@ -2987,7 +3054,6 @@ private fun MessageBubbleInner(
             Spacer(Modifier.height(8.dp))
         }
 
-        // Body by MessageType
         when {
             msgType == MessageType.IMAGE && !message.mediaData.isNullOrBlank() -> {
                 PhotoMessageContent(
@@ -3000,14 +3066,20 @@ private fun MessageBubbleInner(
             }
 
             msgType == MessageType.VOICE && !message.mediaData.isNullOrBlank() -> {
+                val activeProgress = if (isActiveVoice && voiceProgressFlow != null) {
+                    voiceProgressFlow.collectAsStateWithLifecycle().value
+                } else {
+                    0f
+                }
                 VoiceNoteMessageContent(
                     isMine = isMine,
                     isPlaying = isPlayingVoice,
-                    progress = voiceProgress,
+                    progress = activeProgress,
                     durationSec = message.mediaDurationSec ?: 5L,
                     onTogglePlay = onToggleVoicePlay,
                     isActive = isActiveVoice,
                     onSeek = onSeekVoice,
+                    onClick = onReactionIconClick,
                     onLongPress = onLongPress,
                 )
             }
@@ -3097,10 +3169,13 @@ private fun MessageBubbleInner(
 
         if (translatedText != null) {
             Spacer(Modifier.height(6.dp))
-            Surface(
-                color = if (isMine) Color.White.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(10.dp),
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (isMine) Color.White.copy(alpha = 0.16f)
+                        else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                    )
             ) {
                 Text(
                     text = translatedText,
@@ -3149,18 +3224,15 @@ private fun MessageBubbleInner(
                 )
             }
 
-            Surface(
-                color = if (isMine) Color.White.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(50),
+            Box(
                 modifier = Modifier
+                    .clip(CircleShape)
+                    .background(pillBg)
                     .clickable(enabled = !isTranslating, onClick = onTranslateClick)
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
                     .testTag("translate_msg_button"),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (isTranslating) {
                         CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = metaColor)
                     } else {
@@ -3175,31 +3247,34 @@ private fun MessageBubbleInner(
                 }
             }
 
-            Surface(
-                color = if (isMine) Color.White.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.clickable(onClick = onReplyClick),
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .clickable(onClick = onReplyClick)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Reply,
                     contentDescription = strings.replyDesc,
                     tint = metaColor,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp).size(13.dp),
+                    modifier = Modifier.size(13.dp),
                 )
             }
 
-            Surface(
-                color = if (isMine) Color.White.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.clickable(onClick = onReactionIconClick),
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .clickable(onClick = onReactionIconClick)
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .testTag("message_more_options_${message.id}"),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AddReaction,
+                    imageVector = Icons.Rounded.MoreVert,
                     contentDescription = strings.reactOrPinDesc,
                     tint = metaColor,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp).size(13.dp),
+                    modifier = Modifier.size(13.dp),
                 )
             }
         }

@@ -1235,6 +1235,7 @@ fun VoiceNoteMessageContent(
     onTogglePlay: () -> Unit,
     isActive: Boolean = isPlaying,
     onSeek: (Float) -> Unit = {},
+    onClick: () -> Unit = {},
     onLongPress: () -> Unit = {},
 ) {
     val strings = rememberAppStrings()
@@ -1251,7 +1252,7 @@ fun VoiceNoteMessageContent(
             .widthIn(min = 200.dp, max = 264.dp)
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
-                onClick = {},
+                onClick = onClick,
                 onLongClick = onLongPress,
             ),
     ) {

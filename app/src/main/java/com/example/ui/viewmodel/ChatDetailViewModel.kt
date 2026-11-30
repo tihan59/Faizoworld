@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -70,6 +71,7 @@ class ChatDetailViewModel(
 
     private val _retryTrigger = MutableStateFlow(0)
     private val _messagePageLimit = MutableStateFlow(MESSAGE_PAGE_STEP)
+    private val _deletingMessageIds = MutableStateFlow<Set<String>>(emptySet())
 
     val conversationState: StateFlow<UiState<Conversation?>> =
         _retryTrigger
@@ -112,21 +114,24 @@ class ChatDetailViewModel(
             )
 
     val visibleMessagesState: StateFlow<UiState<List<ChatMessage>>> =
-        combine(allObservedMessagesState, conversationState) { rawState, convState ->
+        combine(allObservedMessagesState, conversationState, _deletingMessageIds) { rawState, convState, deletingIds ->
             val clearedMillis = (convState as? UiState.Success)?.data?.clearedAtMillisFor(currentUserId)
             when (rawState) {
                 is UiState.Loading -> UiState.Loading
                 is UiState.Error -> rawState
                 is UiState.Success -> {
-                    val filtered = filterVisibleAfterClear(rawState.data, clearedMillis)
+                    val afterClear = filterVisibleAfterClear(rawState.data, clearedMillis)
+                    val filtered = if (deletingIds.isEmpty()) afterClear else afterClear.filterNot { it.id in deletingIds }
                     UiState.Success(filtered)
                 }
             }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            initialValue = UiState.Loading,
-        )
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = UiState.Loading,
+            )
 
     val messagesState: StateFlow<UiState<List<ChatMessage>>> =
         combine(visibleMessagesState, _messagePageLimit) { rawState, limit ->
@@ -135,11 +140,13 @@ class ChatDetailViewModel(
                 is UiState.Error -> rawState
                 is UiState.Success -> UiState.Success(sliceMessagesPage(rawState.data, limit))
             }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            initialValue = UiState.Loading,
-        )
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = UiState.Loading,
+            )
 
     val hasMoreOlderMessages: StateFlow<Boolean> =
         combine(visibleMessagesState, _messagePageLimit) { rawState, limit ->
@@ -972,6 +979,13 @@ class ChatDetailViewModel(
         val isLatest = index >= 0 && index == visible.lastIndex
         val previousMsg = if (isLatest && index > 0) visible[index - 1] else null
 
+        // Hide immediately in UI so deletion feels instant; rollback if backend rejects
+        if (message.id.isNotBlank()) {
+            _deletingMessageIds.value = _deletingMessageIds.value + message.id
+        }
+        if (_editingMessage.value?.id == message.id) cancelEditingMessage()
+        if (_replyAnchor.value?.id == message.id) setReplyAnchor(null)
+
         viewModelScope.launch {
             _actionError.value = null
             val result = repository.deleteMessageAndSyncPreview(
@@ -980,10 +994,10 @@ class ChatDetailViewModel(
                 isLatestMessage = isLatest,
                 fallbackPreviousMessage = previousMsg,
             )
-            result.onSuccess {
-                if (_editingMessage.value?.id == message.id) cancelEditingMessage()
-                if (_replyAnchor.value?.id == message.id) setReplyAnchor(null)
-            }.onFailure { err ->
+            result.onFailure { err ->
+                if (message.id.isNotBlank()) {
+                    _deletingMessageIds.value = _deletingMessageIds.value - message.id
+                }
                 _actionError.value = friendlyFirestoreMessage(err, "Could not delete message.")
             }
         }
