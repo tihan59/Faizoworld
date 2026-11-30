@@ -136,6 +136,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -177,6 +178,24 @@ internal fun shouldNotifyInAppMessage(
     }
     if (isBlockedSender) return false
     if (isAppForeground && activeChatConversationId == conversation.id) return false
+    if (conversation.isMutedBy(currentUserId)) return false
+    if (conversation.isClearedLatestMessage(currentUserId)) return false
+    if (conversation.lastMessageText.isBlank()) return false
+    if (conversation.isCallLogPreview()) return false
+    return true
+}
+
+internal fun shouldPlayInAppMessageSound(
+    conversation: Conversation,
+    currentUserId: String,
+    quietFocusEnabled: Boolean,
+    isBlockedSender: Boolean,
+): Boolean {
+    if (quietFocusEnabled) return false
+    if (conversation.lastMessageSenderId.isBlank() || conversation.lastMessageSenderId == currentUserId) {
+        return false
+    }
+    if (isBlockedSender) return false
     if (conversation.isMutedBy(currentUserId)) return false
     if (conversation.isClearedLatestMessage(currentUserId)) return false
     if (conversation.lastMessageText.isBlank()) return false
@@ -685,6 +704,9 @@ private fun MainShell(
     var notificationsEnabled by remember {
         mutableStateOf(FaizoNotificationHelper.hasNotificationPermission(context))
     }
+    var messageChannelAudible by remember {
+        mutableStateOf(FaizoNotificationHelper.isMessageChannelAudible(context))
+    }
     val checkFullScreenIntentAllowed: () -> Boolean = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
@@ -703,6 +725,7 @@ private fun MainShell(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
         notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
+        messageChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context)
     }
 
     val requestNotificationsOrOpenSettings: () -> Unit = {
@@ -717,10 +740,16 @@ private fun MainShell(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !runtimeGranted) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            val settingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            val settingsIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, FaizoNotificationHelper.CHANNEL_MESSAGES)
             }
-            runCatching { context.startActivity(settingsIntent) }
+            runCatching { context.startActivity(settingsIntent) }.onFailure {
+                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                }
+                runCatching { context.startActivity(fallback) }
+            }
         }
     }
 
@@ -741,6 +770,7 @@ private fun MainShell(
     LaunchedEffect(Unit) {
         FaizoNotificationHelper.ensureChannels(context.applicationContext)
         notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
+        messageChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context)
         fullScreenIntentAllowed = checkFullScreenIntentAllowed()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !notificationsEnabled &&
@@ -751,6 +781,13 @@ private fun MainShell(
         }
     }
 
+    LaunchedEffect(activeChatConversationId) {
+        val openConvId = activeChatConversationId
+        if (!openConvId.isNullOrBlank()) {
+            FaizoNotificationHelper.cancelConversationNotifications(context.applicationContext, openConvId)
+        }
+    }
+
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -758,6 +795,7 @@ private fun MainShell(
                 Lifecycle.Event.ON_RESUME -> {
                     isAppForeground = true
                     notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
+                    messageChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context)
                     fullScreenIntentAllowed = checkFullScreenIntentAllowed()
                 }
                 Lifecycle.Event.ON_STOP -> isAppForeground = false
@@ -840,6 +878,8 @@ private fun MainShell(
         currentUser = currentUser,
         activeChatConversationId = activeChatConversationId,
         isAppForeground = isAppForeground,
+        quietFocusEnabled = quietFocusEnabled,
+        isInActiveCall = visibleIncomingCallConversation != null,
         appLanguage = appLanguage,
     )
 
@@ -1078,6 +1118,7 @@ private fun MainShell(
                             themeMode = themeMode,
                             appLanguage = appLanguage,
                             notificationsEnabled = notificationsEnabled,
+                            messageChannelAudible = messageChannelAudible,
                             fullScreenIntentAllowed = fullScreenIntentAllowed,
                             isSavingProfile = isSavingProfile,
                             isDeletingAccount = isDeletingAccount,
@@ -1087,6 +1128,21 @@ private fun MainShell(
                             onThemeModeChange = onThemeModeChange,
                             onAppLanguageChange = onAppLanguageChange,
                             onRequestNotificationPermission = requestNotificationsOrOpenSettings,
+                            onTestNotificationSound = {
+                                FaizoNotificationHelper.ensureChannels(context.applicationContext)
+                                FaizoNotificationHelper.playIncomingMessageTone(
+                                    context.applicationContext,
+                                    forceBypassDebounce = true,
+                                )
+                                FaizoNotificationHelper.showMessageNotification(
+                                    context = context.applicationContext,
+                                    conversationId = "test_sound_preview",
+                                    title = "FaizoWorld",
+                                    previewText = strings.testNotificationSentBody,
+                                    isBangla = appLanguage == AppLanguage.BANGLA,
+                                    inAppForeground = true,
+                                )
+                            },
                             onRequestFullScreenIntentPermission = openFullScreenIntentSettings,
                             onUpdateAvatar = onUpdateAvatar,
                             onRemoveAvatar = onRemoveAvatar,
@@ -1280,68 +1336,91 @@ private fun ConversationNotificationWatcher(
     currentUser: UserProfile,
     activeChatConversationId: String?,
     isAppForeground: Boolean,
+    quietFocusEnabled: Boolean,
+    isInActiveCall: Boolean,
     appLanguage: AppLanguage,
 ) {
     val context = LocalContext.current.applicationContext
     val uid = currentUser.uid
-    val rawConversations by chatsVm.rawConversationsList.collectAsStateWithLifecycle()
-    val hasLoadedConversations by chatsVm.hasLoadedConversations.collectAsStateWithLifecycle()
+    val latestUser by rememberUpdatedState(currentUser)
+    val latestActiveChatId by rememberUpdatedState(activeChatConversationId)
+    val latestIsForeground by rememberUpdatedState(isAppForeground)
+    val latestQuietFocus by rememberUpdatedState(quietFocusEnabled)
+    val latestInCall by rememberUpdatedState(isInActiveCall)
+    val latestLanguage by rememberUpdatedState(appLanguage)
 
     val seenMessageTimestamps = remember(uid) { mutableMapOf<String, Long>() }
-    var hasSeededConversations by remember(uid) { mutableStateOf(false) }
 
-    LaunchedEffect(
-        hasLoadedConversations,
-        rawConversations,
-        currentUser.blockedUids,
-        activeChatConversationId,
-        isAppForeground,
-        appLanguage,
-    ) {
-        if (!hasLoadedConversations) return@LaunchedEffect
-        if (!hasSeededConversations) {
-            rawConversations.forEach { conv ->
-                val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
-                seenMessageTimestamps[conv.id] = ts
-            }
-            hasSeededConversations = true
-            return@LaunchedEffect
-        }
-
-        val isBangla = appLanguage == AppLanguage.BANGLA
-        rawConversations.forEach { conv ->
-            val msgTime = conv.lastMessageAt?.toDate()?.time ?: 0L
-            val previousTime = seenMessageTimestamps[conv.id] ?: 0L
-            if (msgTime > previousTime) {
-                seenMessageTimestamps[conv.id] = msgTime
-                val isBlockedSender = currentUser.hasBlocked(conv.lastMessageSenderId) ||
-                    (!conv.isGroup() && currentUser.hasBlocked(conv.directPartnerUid(uid)))
-                if (shouldNotifyInAppMessage(
-                        conversation = conv,
-                        currentUserId = uid,
-                        isAppForeground = isAppForeground,
-                        activeChatConversationId = activeChatConversationId,
-                        isBlockedSender = isBlockedSender,
-                    )
-                ) {
-                    val senderFirst = conv.memberNames[conv.lastMessageSenderId]
-                        ?.trim()
-                        ?.substringBefore(" ")
-                        .orEmpty()
-                    val preview = if (conv.isGroup() && senderFirst.isNotBlank()) {
-                        "$senderFirst: ${conv.lastMessageText}"
-                    } else {
-                        conv.lastMessageText
+    LaunchedEffect(chatsVm, uid) {
+        var hasSeededConversations = false
+        combine(
+            chatsVm.hasLoadedConversations,
+            chatsVm.rawConversationsList,
+        ) { loaded, conversations -> loaded to conversations }
+            .collect { (loaded, rawConversations) ->
+                if (!loaded) return@collect
+                if (!hasSeededConversations) {
+                    rawConversations.forEach { conv ->
+                        val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
+                        seenMessageTimestamps[conv.id] = ts
                     }
-                    FaizoNotificationHelper.showMessageNotification(
-                        context = context,
-                        conversationId = conv.id,
-                        title = conv.displayTitle(uid, isBangla),
-                        previewText = preview,
-                        isBangla = isBangla,
-                    )
+                    hasSeededConversations = true
+                    return@collect
+                }
+
+                val userSnapshot = latestUser
+                val foreground = latestIsForeground
+                val openChatId = latestActiveChatId
+                val quietFocus = latestQuietFocus
+                val inCall = latestInCall
+                val isBangla = latestLanguage == AppLanguage.BANGLA
+
+                rawConversations.forEach { conv ->
+                    val msgTime = conv.lastMessageAt?.toDate()?.time ?: 0L
+                    val previousTime = seenMessageTimestamps[conv.id] ?: 0L
+                    if (msgTime > previousTime) {
+                        seenMessageTimestamps[conv.id] = msgTime
+                        val isBlockedSender = userSnapshot.hasBlocked(conv.lastMessageSenderId) ||
+                            (!conv.isGroup() && userSnapshot.hasBlocked(conv.directPartnerUid(uid)))
+                        val shouldShowOsNotification = shouldNotifyInAppMessage(
+                            conversation = conv,
+                            currentUserId = uid,
+                            isAppForeground = foreground,
+                            activeChatConversationId = openChatId,
+                            isBlockedSender = isBlockedSender,
+                        )
+                        val shouldPlaySound = shouldPlayInAppMessageSound(
+                            conversation = conv,
+                            currentUserId = uid,
+                            quietFocusEnabled = quietFocus,
+                            isBlockedSender = isBlockedSender,
+                        )
+
+                        if (shouldShowOsNotification) {
+                            val senderFirst = conv.memberNames[conv.lastMessageSenderId]
+                                ?.trim()
+                                ?.substringBefore(" ")
+                                .orEmpty()
+                            val preview = if (conv.isGroup() && senderFirst.isNotBlank()) {
+                                "$senderFirst: ${conv.lastMessageText}"
+                            } else {
+                                conv.lastMessageText
+                            }
+                            FaizoNotificationHelper.showMessageNotification(
+                                context = context,
+                                conversationId = conv.id,
+                                title = conv.displayTitle(uid, isBangla),
+                                previewText = preview,
+                                isBangla = isBangla,
+                                inAppForeground = foreground,
+                                messageTimestampMillis = msgTime,
+                            )
+                        }
+                        if (foreground && shouldPlaySound && !inCall) {
+                            FaizoNotificationHelper.playIncomingMessageTone(context)
+                        }
+                    }
                 }
             }
-        }
     }
 }

@@ -32,6 +32,7 @@ import com.example.ui.screens.SPLASH_CAPTION_TEXT
 import com.example.ui.screens.SPLASH_DURATION_MS
 import com.example.ui.screens.shouldKeepOrOpenCallModal
 import com.example.ui.shouldNotifyInAppMessage
+import com.example.ui.shouldPlayInAppMessageSound
 import com.example.ui.theme.resolveDarkTheme
 import com.example.ui.viewmodel.AuthProfileViewModel
 import com.example.ui.viewmodel.ChatDetailViewModel
@@ -760,6 +761,66 @@ class ExampleUnitTest {
                 isStartingCall = false,
                 currentlyShowing = false,
                 minimizedCallId = null,
+            )
+        )
+    }
+
+    @Test
+    fun shouldPlayInAppMessageSound_playsInForegroundUnlessQuietMutedBlockedSelfOrCallLog() {
+        val conv = Conversation(
+            id = "direct_u1_u2",
+            type = "direct",
+            memberUids = listOf("u1", "u2"),
+            lastMessageSenderId = "u2",
+            lastMessageText = "Assalamu Alaikum",
+            lastMessageType = MessageType.TEXT.raw,
+        )
+        assertTrue(
+            shouldPlayInAppMessageSound(
+                conversation = conv,
+                currentUserId = "u1",
+                quietFocusEnabled = false,
+                isBlockedSender = false,
+            )
+        )
+        assertFalse(
+            shouldPlayInAppMessageSound(
+                conversation = conv,
+                currentUserId = "u1",
+                quietFocusEnabled = true,
+                isBlockedSender = false,
+            )
+        )
+        assertFalse(
+            shouldPlayInAppMessageSound(
+                conversation = conv.copy(mutedBy = mapOf("u1" to true)),
+                currentUserId = "u1",
+                quietFocusEnabled = false,
+                isBlockedSender = false,
+            )
+        )
+        assertFalse(
+            shouldPlayInAppMessageSound(
+                conversation = conv,
+                currentUserId = "u1",
+                quietFocusEnabled = false,
+                isBlockedSender = true,
+            )
+        )
+        assertFalse(
+            shouldPlayInAppMessageSound(
+                conversation = conv.copy(lastMessageSenderId = "u1"),
+                currentUserId = "u1",
+                quietFocusEnabled = false,
+                isBlockedSender = false,
+            )
+        )
+        assertFalse(
+            shouldPlayInAppMessageSound(
+                conversation = conv.copy(lastMessageType = MessageType.CALL_LOG.raw),
+                currentUserId = "u1",
+                quietFocusEnabled = false,
+                isBlockedSender = false,
             )
         )
     }

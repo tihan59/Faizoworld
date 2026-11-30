@@ -185,7 +185,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `FaizoNotificationHelper deletes legacy channel and creates v2 message channel with sound`() {
+  fun `FaizoNotificationHelper deletes legacy channels and creates v3 message channel with sound`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -195,17 +195,30 @@ class ExampleRobolectricTest {
         "Legacy Messages",
         NotificationManager.IMPORTANCE_DEFAULT,
       )
+      val legacyV2Channel = NotificationChannel(
+        FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES_V2,
+        "Legacy Messages V2",
+        NotificationManager.IMPORTANCE_DEFAULT,
+      )
       manager.createNotificationChannel(legacyChannel)
+      manager.createNotificationChannel(legacyV2Channel)
       assertNotNull(manager.getNotificationChannel(FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES))
+      assertNotNull(manager.getNotificationChannel(FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES_V2))
 
       FaizoNotificationHelper.ensureChannels(context)
 
       assertNull(manager.getNotificationChannel(FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES))
-      val v2Channel = manager.getNotificationChannel(FaizoNotificationHelper.CHANNEL_MESSAGES)
-      assertNotNull(v2Channel)
-      assertEquals(NotificationManager.IMPORTANCE_HIGH, v2Channel!!.importance)
-      assertTrue(v2Channel.shouldVibrate())
-      assertNotNull(v2Channel.sound)
+      assertNull(manager.getNotificationChannel(FaizoNotificationHelper.LEGACY_CHANNEL_MESSAGES_V2))
+      val v3Channel = manager.getNotificationChannel(FaizoNotificationHelper.CHANNEL_MESSAGES)
+      assertNotNull(v3Channel)
+      assertEquals(NotificationManager.IMPORTANCE_HIGH, v3Channel!!.importance)
+      assertTrue(v3Channel.shouldVibrate())
+      assertNotNull(v3Channel.sound)
+
+      val inAppChannel = manager.getNotificationChannel(FaizoNotificationHelper.CHANNEL_MESSAGES_INAPP_SILENT)
+      assertNotNull(inAppChannel)
+      assertEquals(NotificationManager.IMPORTANCE_HIGH, inAppChannel!!.importance)
+      assertNull(inAppChannel.sound)
     }
   }
 

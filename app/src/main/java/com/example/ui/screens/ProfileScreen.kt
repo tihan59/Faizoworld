@@ -104,6 +104,7 @@ fun ProfileScreen(
     themeMode: ThemeMode,
     appLanguage: AppLanguage = AppLanguage.ENGLISH,
     notificationsEnabled: Boolean = true,
+    messageChannelAudible: Boolean = true,
     fullScreenIntentAllowed: Boolean = true,
     isSavingProfile: Boolean,
     isDeletingAccount: Boolean = false,
@@ -113,6 +114,7 @@ fun ProfileScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     onAppLanguageChange: (AppLanguage) -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},
+    onTestNotificationSound: () -> Unit = {},
     onRequestFullScreenIntentPermission: () -> Unit = {},
     onUpdateAvatar: (Uri) -> Unit = {},
     onRemoveAvatar: () -> Unit = {},
@@ -540,6 +542,41 @@ fun ProfileScreen(
                                     .testTag("enable_notifications_button"),
                             ) {
                                 Text(strings.enableNotificationsBtn)
+                            }
+                        } else {
+                            if (!messageChannelAudible) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = strings.notificationChannelMutedWarning,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onTestNotificationSound,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("test_notification_sound_button"),
+                                ) {
+                                    Text(strings.testNotificationSoundBtn, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onRequestNotificationPermission,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("open_notification_settings_button"),
+                                ) {
+                                    Text(strings.openNotificationSettingsBtn, maxLines = 1)
+                                }
                             }
                         }
 

@@ -319,6 +319,10 @@ interface AppStrings {
     val notificationsEnabledDesc: String
     val notificationsDisabledDesc: String
     val enableNotificationsBtn: String
+    val testNotificationSoundBtn: String
+    val openNotificationSettingsBtn: String
+    val notificationChannelMutedWarning: String
+    val testNotificationSentBody: String
     val backgroundNoteDesc: String
     val versionCountryLabel: String
     val logOut: String
@@ -721,6 +725,10 @@ private object EnglishAppStrings : AppStrings {
     override val notificationsEnabledDesc = "Real-time notifications active while app runs"
     override val notificationsDisabledDesc = "Enable notification permission for incoming calls & chats"
     override val enableNotificationsBtn = "Allow Notifications"
+    override val testNotificationSoundBtn = "Test Sound & Alert"
+    override val openNotificationSettingsBtn = "Alert Settings"
+    override val notificationChannelMutedWarning = "Message sound is muted in Android settings. Tap Alert Settings to turn sound on."
+    override val testNotificationSentBody = "FaizoWorld notification sound is working!"
     override val backgroundNoteDesc = "Live alerts work while FaizoWorld is open or minimized."
     override val versionCountryLabel = "Version 1.0 • Bangladesh"
     override val logOut = "Log Out"
@@ -1120,6 +1128,10 @@ private object BanglaAppStrings : AppStrings {
     override val notificationsEnabledDesc = "অ্যাপ খোলা বা মিনিমাইজ অবস্থায় থাকলে লাইভ অ্যালার্ট চালু আছে"
     override val notificationsDisabledDesc = "ইনকামিং কল ও মেসেজ অ্যালার্টের জন্য অনুমতি দিন"
     override val enableNotificationsBtn = "নোটিফিকেশন চালু করুন"
+    override val testNotificationSoundBtn = "সাউন্ড টেস্ট করুন"
+    override val openNotificationSettingsBtn = "অ্যালার্ট সেটিংস"
+    override val notificationChannelMutedWarning = "ফোনের সেটিংস থেকে মেসেজ সাউন্ড মিউট করা আছে। চালু করতে অ্যালার্ট সেটিংসে যান।"
+    override val testNotificationSentBody = "FaizoWorld নোটিফিকেশন ও সাউন্ড ঠিকমতো কাজ করছে!"
     override val backgroundNoteDesc = "অ্যাপ খোলা বা ব্যাকগ্রাউন্ডে চলমান অবস্থায় লাইভ নোটিফিকেশন কাজ করে।"
     override val versionCountryLabel = "ভার্সন ১.০ • বাংলাদেশ"
     override val logOut = "লগ আউট"
