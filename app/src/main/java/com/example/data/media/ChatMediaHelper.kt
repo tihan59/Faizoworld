@@ -22,7 +22,11 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
+import android.util.LruCache
 import android.webkit.MimeTypeMap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
 import androidx.core.graphics.scale
 import com.example.data.model.AudioRouteOption
@@ -241,6 +245,36 @@ object ChatImageCodec {
         val trimmed = data?.trim().orEmpty()
         return trimmed.startsWith("https://", ignoreCase = true) ||
             trimmed.startsWith("http://", ignoreCase = true)
+    }
+
+    private val imageBitmapCache = object : LruCache<String, ImageBitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            val bytes = value.asAndroidBitmap().allocationByteCount
+            return (bytes / 1024).coerceAtLeast(1)
+        }
+    }
+
+    private fun cacheKeyForBase64(base64: String): String {
+        val len = base64.length
+        val head = base64.take(32)
+        val tail = base64.takeLast(32)
+        return "$len:${base64.hashCode()}:$head:$tail"
+    }
+
+    fun getCachedImageBitmap(base64: String?): ImageBitmap? {
+        if (base64.isNullOrBlank() || isRemoteUrl(base64)) return null
+        return imageBitmapCache.get(cacheKeyForBase64(base64))
+    }
+
+    suspend fun decodeBase64ToImageBitmapCached(base64: String?): ImageBitmap? {
+        if (base64.isNullOrBlank() || isRemoteUrl(base64)) return null
+        val key = cacheKeyForBase64(base64)
+        imageBitmapCache.get(key)?.let { return it }
+        val decoded = withContext(Dispatchers.Default) {
+            decodeBase64ToBitmap(base64)?.asImageBitmap()
+        } ?: return null
+        imageBitmapCache.put(key, decoded)
+        return decoded
     }
 
     fun decodeBase64ToBitmap(base64: String): Bitmap? {

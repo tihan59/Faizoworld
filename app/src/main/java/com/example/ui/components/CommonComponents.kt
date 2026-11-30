@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,21 +26,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -136,6 +136,19 @@ fun PresenceStatusDot(
 }
 
 @Composable
+fun rememberDecodedBase64Image(data: String?): ImageBitmap? {
+    val cached = remember(data) { ChatImageCodec.getCachedImageBitmap(data) }
+    val image by produceState(initialValue = cached, key1 = data) {
+        value = if (data.isNullOrBlank() || ChatImageCodec.isRemoteUrl(data)) {
+            null
+        } else {
+            ChatImageCodec.decodeBase64ToImageBitmapCached(data)
+        }
+    }
+    return image
+}
+
+@Composable
 fun UserAvatar(
     name: String,
     colorIndex: Long,
@@ -147,17 +160,11 @@ fun UserAvatar(
 ) {
     val safeIndex = ((colorIndex % AvatarColors.size) + AvatarColors.size).toInt() % AvatarColors.size
     val baseColor = AvatarColors[safeIndex]
-    val brush = Brush.linearGradient(
-        colors = listOf(baseColor, baseColor.copy(alpha = 0.78f))
-    )
-    val isRemoteUrl = ChatImageCodec.isRemoteUrl(avatarData)
-    val localBitmap = remember(avatarData) {
-        if (!avatarData.isNullOrBlank() && !isRemoteUrl) {
-            ChatImageCodec.decodeBase64ToBitmap(avatarData)?.asImageBitmap()
-        } else {
-            null
-        }
+    val brush = remember(baseColor) {
+        Brush.linearGradient(colors = listOf(baseColor, baseColor.copy(alpha = 0.78f)))
     }
+    val isRemoteUrl = remember(avatarData) { ChatImageCodec.isRemoteUrl(avatarData) }
+    val localBitmap = rememberDecodedBase64Image(if (!isRemoteUrl) avatarData else null)
 
     Box(modifier = modifier.size(size)) {
         Box(
@@ -225,40 +232,30 @@ fun SoftElevatedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    val colors = CardDefaults.elevatedCardColors(containerColor = containerColor)
-    val elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp, pressedElevation = 4.dp)
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
 
     if (onClick != null) {
-        ElevatedCard(
+        Surface(
             onClick = onClick,
             modifier = modifier,
             shape = shape,
-            colors = colors,
-            elevation = elevation,
+            color = containerColor,
+            tonalElevation = 1.dp,
+            shadowElevation = 1.dp,
+            border = border,
         ) {
-            Surface(
-                color = Color.Transparent,
-                shape = shape,
-                border = border,
-            ) {
-                androidx.compose.foundation.layout.Column(content = content)
-            }
+            Column(content = content)
         }
     } else {
-        ElevatedCard(
+        Surface(
             modifier = modifier,
             shape = shape,
-            colors = colors,
-            elevation = elevation,
+            color = containerColor,
+            tonalElevation = 1.dp,
+            shadowElevation = 1.dp,
+            border = border,
         ) {
-            Surface(
-                color = Color.Transparent,
-                shape = shape,
-                border = border,
-            ) {
-                androidx.compose.foundation.layout.Column(content = content)
-            }
+            Column(content = content)
         }
     }
 }
@@ -287,11 +284,19 @@ fun UnreadBadge(
     }
 }
 
+private val timeOnlyFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+}
+
+private val dayMonthFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM", Locale.getDefault())
+}
+
 fun formatRelativeTime(timestamp: Timestamp?, isBangla: Boolean = false): String {
     if (timestamp == null) return ""
     val date = timestamp.toDate()
-    val now = Date()
-    val diffMillis = (now.time - date.time).coerceAtLeast(0L)
+    val nowMillis = System.currentTimeMillis()
+    val diffMillis = (nowMillis - date.time).coerceAtLeast(0L)
     val minutes = diffMillis / 60_000L
 
     return when {
@@ -299,13 +304,13 @@ fun formatRelativeTime(timestamp: Timestamp?, isBangla: Boolean = false): String
         minutes < 60 -> if (isBangla) "${minutes}মি" else "${minutes}m"
         else -> {
             val calDate = Calendar.getInstance().apply { time = date }
-            val calNow = Calendar.getInstance().apply { time = now }
+            val calNow = Calendar.getInstance().apply { timeInMillis = nowMillis }
             val sameDay = calDate.get(Calendar.YEAR) == calNow.get(Calendar.YEAR) &&
                 calDate.get(Calendar.DAY_OF_YEAR) == calNow.get(Calendar.DAY_OF_YEAR)
             if (sameDay) {
-                SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+                timeOnlyFormatter.get()?.format(date).orEmpty()
             } else {
-                SimpleDateFormat("d MMM", Locale.getDefault()).format(date)
+                dayMonthFormatter.get()?.format(date).orEmpty()
             }
         }
     }

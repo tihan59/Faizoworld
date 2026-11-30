@@ -469,7 +469,6 @@ fun ChatListScreen(
                                         item = item,
                                         currentUserId = currentUserId,
                                         onClick = { onConversationClick(item.conversationId) },
-                                        modifier = Modifier.animateItem(),
                                     )
                                 }
                             }
@@ -601,7 +600,6 @@ fun ChatListScreen(
                                     onToggleMute = {
                                         onToggleMute(conversation.id, !isMuted)
                                     },
-                                    modifier = Modifier.animateItem(),
                                 )
                             }
 
@@ -627,7 +625,6 @@ fun ChatListScreen(
                                         currentUserId = currentUserId,
                                         searchQuery = searchQuery,
                                         onClick = { onSearchMessageClick(hit.conversationId, hit.message.id) },
-                                        modifier = Modifier.animateItem(),
                                     )
                                 }
                             }
@@ -974,12 +971,25 @@ private fun ConversationRowCard(
                             Spacer(Modifier.width(4.dp))
                         }
 
-                        val highlightedSnippet = highlightSearchTerms(
-                            text = snippetText,
-                            query = searchQuery,
-                            highlightColor = MaterialTheme.colorScheme.primary,
-                            highlightContainer = MaterialTheme.colorScheme.primaryContainer,
-                        )
+                        val primaryColor = MaterialTheme.colorScheme.primary
+                        val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
+                        val highlightedSnippet = remember(
+                            snippetText,
+                            searchQuery,
+                            primaryColor,
+                            primaryContainerColor,
+                        ) {
+                            if (searchQuery.isBlank()) {
+                                AnnotatedString(snippetText)
+                            } else {
+                                highlightSearchTerms(
+                                    text = snippetText,
+                                    query = searchQuery,
+                                    highlightColor = primaryColor,
+                                    highlightContainer = primaryContainerColor,
+                                )
+                            }
+                        }
                         Text(
                             text = highlightedSnippet,
                             style = MaterialTheme.typography.bodyMedium,
@@ -1071,12 +1081,26 @@ private fun SearchMessageHitCard(
         msg.senderName.ifBlank { strings.memberFallback }
     }
     val timestampText = formatRelativeTime(msg.createdAt, isBangla = strings.isBangla)
-    val highlightedBody = highlightSearchTerms(
-        text = "$senderLabel: ${msg.text}",
-        query = searchQuery,
-        highlightColor = MaterialTheme.colorScheme.primary,
-        highlightContainer = MaterialTheme.colorScheme.primaryContainer,
-    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
+    val highlightedBody = remember(
+        senderLabel,
+        msg.text,
+        searchQuery,
+        primaryColor,
+        primaryContainerColor,
+    ) {
+        if (searchQuery.isBlank()) {
+            AnnotatedString("$senderLabel: ${msg.text}")
+        } else {
+            highlightSearchTerms(
+                text = "$senderLabel: ${msg.text}",
+                query = searchQuery,
+                highlightColor = primaryColor,
+                highlightContainer = primaryContainerColor,
+            )
+        }
+    }
 
     SoftElevatedCard(
         modifier = modifier

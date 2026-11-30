@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -91,6 +93,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -256,14 +259,34 @@ fun ChatScreen(
     val allClearedVisibleMessages = (visibleMessagesState as? UiState.Success)?.data.orEmpty()
     val listState = rememberLazyListState()
 
-    // Live clock for auto-fading temporary notes, typing expiry & presence staleness
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val hasTempNotes = allMessages.any { it.isTemporaryNote() }
-    val hasPeerTyping = conversation?.typingUpdatedAt?.any { it.key != currentUser.uid } == true
-    LaunchedEffect(hasTempNotes, hasPeerTyping) {
+    // Separate clocks so typing or 30s presence refreshes do not force full message-list recompositions
+    var presenceNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(conversation?.id) {
         while (true) {
-            nowMillis = System.currentTimeMillis()
-            delay(if (hasTempNotes || hasPeerTyping) 1000L else 15_000L)
+            presenceNowMillis = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
+
+    val hasTempNotes = remember(allMessages) { allMessages.any { it.isTemporaryNote() } }
+    var tempNoteNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasTempNotes) {
+        if (hasTempNotes) {
+            while (true) {
+                tempNoteNowMillis = System.currentTimeMillis()
+                delay(1_000L)
+            }
+        }
+    }
+
+    val hasPeerTyping = conversation?.typingUpdatedAt?.any { it.key != currentUser.uid } == true
+    var typingNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasPeerTyping) {
+        if (hasPeerTyping) {
+            while (true) {
+                typingNowMillis = System.currentTimeMillis()
+                delay(1_200L)
+            }
         }
     }
 
@@ -273,11 +296,23 @@ fun ChatScreen(
         }
     }
 
-    val visibleMessages = remember(allMessages, nowMillis) {
-        allMessages.filterNot { it.isTemporaryNote() && it.isExpired(nowMillis) }
+    val expiredVisibleCount = if (hasTempNotes) {
+        allMessages.count { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
+    } else {
+        0
     }
-    val fullNonExpiredMessages = remember(allClearedVisibleMessages, nowMillis) {
-        allClearedVisibleMessages.filterNot { it.isTemporaryNote() && it.isExpired(nowMillis) }
+    val visibleMessages = remember(allMessages, expiredVisibleCount) {
+        if (!hasTempNotes) allMessages
+        else allMessages.filterNot { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
+    }
+    val expiredFullCount = if (hasTempNotes) {
+        allClearedVisibleMessages.count { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
+    } else {
+        0
+    }
+    val fullNonExpiredMessages = remember(allClearedVisibleMessages, expiredFullCount) {
+        if (!hasTempNotes) allClearedVisibleMessages
+        else allClearedVisibleMessages.filterNot { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
     }
 
     val moodPalette = rememberChatMoodPalette(
@@ -532,11 +567,13 @@ fun ChatScreen(
     }
 
     // Automatically purge sender-owned expired Quiet Notes from Firestore & Storage
-    LaunchedEffect(conversation?.id, allClearedVisibleMessages, nowMillis) {
+    LaunchedEffect(conversation?.id, allClearedVisibleMessages, expiredFullCount) {
+        if (!hasTempNotes) return@LaunchedEffect
         val conv = conversation ?: return@LaunchedEffect
+        val checkNow = System.currentTimeMillis()
         val expiredOwned = allClearedVisibleMessages.filter { msg ->
             msg.isTemporaryNote() &&
-                msg.isExpired(nowMillis) &&
+                msg.isExpired(checkNow) &&
                 msg.senderId == currentUser.uid &&
                 msg.id.isNotBlank() &&
                 msg.id !in cleanedExpiredNoteIds.value
@@ -548,7 +585,7 @@ fun ChatScreen(
             val isLatest = idx >= 0 && idx == allClearedVisibleMessages.lastIndex
             val fallbackPrev = allClearedVisibleMessages
                 .take(idx.coerceAtLeast(0))
-                .lastOrNull { !(it.isTemporaryNote() && it.isExpired(nowMillis)) }
+                .lastOrNull { !(it.isTemporaryNote() && it.isExpired(checkNow)) }
             viewModel.removeExpiredTempNote(
                 conversation = conv,
                 message = expiredMsg,
@@ -731,7 +768,11 @@ fun ChatScreen(
         val lastMsg = visibleMessages.lastOrNull()
         val isOutgoingLatest = lastMsg?.senderId == currentUser.uid || displayedPendingUploads.isNotEmpty()
         val bottomIndex = (totalLazyItemsCount - 1).coerceAtLeast(0)
-        if (!isScrolledAway || isOutgoingLatest || lastSeenBottomMsgId == null) {
+        if (lastSeenBottomMsgId == null) {
+            unreadBelowCount = 0
+            lastSeenBottomMsgId = lastMessageId
+            listState.scrollToItem(bottomIndex)
+        } else if (!isScrolledAway || isOutgoingLatest) {
             unreadBelowCount = 0
             lastSeenBottomMsgId = lastMessageId
             listState.animateScrollToItem(bottomIndex)
@@ -894,11 +935,11 @@ fun ChatScreen(
                         if (conversation != null) {
                             val partnerPresence = partnerUid?.let { peerPresenceMap[it] }
                             val isPartnerOnline = !conversation.isGroup() &&
-                                partnerPresence?.isEffectivelyOnline(nowMillis) == true
+                                partnerPresence?.isEffectivelyOnline(presenceNowMillis) == true
                             val groupOnlineCount = if (conversation.isGroup()) {
                                 conversation.memberUids.count { uid ->
                                     uid != currentUser.uid &&
-                                        peerPresenceMap[uid]?.isEffectivelyOnline(nowMillis) == true
+                                        peerPresenceMap[uid]?.isEffectivelyOnline(presenceNowMillis) == true
                                 }
                             } else {
                                 0
@@ -934,7 +975,7 @@ fun ChatScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val moodLabel = if (quietFocusEnabled) strings.quietFocusLabel else conversation.resolvedMood().localizedLabel(strings.isBangla)
-                                    val typingLabel = conversation.typingStatusLabel(currentUser.uid, strings.isBangla, nowMillis)
+                                    val typingLabel = conversation.typingStatusLabel(currentUser.uid, strings.isBangla, typingNowMillis)
                                     val presenceText = if (conversation.isGroup()) {
                                         val baseMembers = if (strings.isBangla) {
                                             "${conversation.memberUids.size} জন ${strings.membersLabel}"
@@ -947,7 +988,7 @@ fun ChatScreen(
                                             baseMembers
                                         }
                                     } else {
-                                        partnerPresence?.statusLabel(strings.isBangla, nowMillis) ?: strings.offlineLabel
+                                        partnerPresence?.statusLabel(strings.isBangla, presenceNowMillis) ?: strings.offlineLabel
                                     }
 
                                     AnimatedContent(
@@ -1061,37 +1102,6 @@ fun ChatScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = { showMoodSheet = true },
-                            enabled = conversation != null,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("mood_theme_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Palette,
-                                contentDescription = strings.moodStylingDesc,
-                                tint = moodPalette.accent,
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                val nextQuiet = !quietFocusEnabled
-                                onToggleQuietFocus(nextQuiet)
-                                viewModel.setTempNoteSelected(nextQuiet)
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("quiet_focus_toggle"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsOff,
-                                contentDescription = strings.toggleQuietFocusDesc,
-                                tint = if (quietFocusEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
                         if (conversation != null) {
                             Box {
                                 IconButton(
@@ -1109,6 +1119,39 @@ fun ChatScreen(
                                     expanded = showOverflowMenu,
                                     onDismissRequest = { showOverflowMenu = false },
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text(strings.moodStylingDesc) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = moodPalette.accent)
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showMoodSheet = true
+                                        },
+                                        modifier = Modifier.testTag("mood_theme_button"),
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (quietFocusEnabled) "${strings.quietFocusLabel}: On"
+                                                else strings.toggleQuietFocusDesc
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.NotificationsOff,
+                                                contentDescription = null,
+                                                tint = if (quietFocusEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            val nextQuiet = !quietFocusEnabled
+                                            onToggleQuietFocus(nextQuiet)
+                                            viewModel.setTempNoteSelected(nextQuiet)
+                                        },
+                                        modifier = Modifier.testTag("quiet_focus_toggle"),
+                                    )
                                     DropdownMenuItem(
                                         text = { Text(strings.searchInChatDesc) },
                                         leadingIcon = {
@@ -1241,6 +1284,11 @@ fun ChatScreen(
                             }
                         }
                     },
+                )
+
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 )
 
                 OfflineConnectivityBanner(isOnline = isOnline)
@@ -1798,18 +1846,20 @@ fun ChatScreen(
             }
         },
     ) { innerPadding ->
+        val backgroundColor = MaterialTheme.colorScheme.background
+        val backdropBrush = remember(moodPalette.backdropTop, moodPalette.backdropBottom, backgroundColor) {
+            Brush.verticalGradient(
+                listOf(
+                    moodPalette.backdropTop,
+                    backgroundColor,
+                    moodPalette.backdropBottom,
+                )
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            moodPalette.backdropTop,
-                            MaterialTheme.colorScheme.background,
-                            moodPalette.backdropBottom,
-                        )
-                    )
-                )
+                .background(backdropBrush)
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -1931,7 +1981,11 @@ fun ChatScreen(
                                     val senderColorIndex = conversation?.memberColorIndices?.get(msg.senderId) ?: 1L
                                     val senderAvatarData = conversation?.memberAvatarData?.get(msg.senderId)
                                     val isSeen = conversation?.isMessageSeenByOthers(msg, currentUser.uid) == true
-                                    val remainingSec = msg.remainingSeconds(nowMillis)
+                                    val remainingSec = if (msg.isTemporaryNote()) {
+                                        msg.remainingSeconds(tempNoteNowMillis)
+                                    } else {
+                                        null
+                                    }
                                     val fadeAlpha = if (remainingSec != null && remainingSec <= 10L) {
                                         (remainingSec.toFloat() / 10f).coerceIn(0.25f, 1f)
                                     } else {
@@ -1957,7 +2011,7 @@ fun ChatScreen(
                                         showSenderAvatar = showSenderAvatar,
                                         senderColorIndex = senderColorIndex,
                                         senderAvatarData = senderAvatarData,
-                                        isSenderOnline = peerPresenceMap[msg.senderId]?.isEffectivelyOnline(nowMillis),
+                                        isSenderOnline = peerPresenceMap[msg.senderId]?.isEffectivelyOnline(presenceNowMillis),
                                         moodPalette = moodPalette,
                                         quietFocusEnabled = quietFocusEnabled,
                                         remainingTempSeconds = remainingSec,
@@ -2485,7 +2539,9 @@ private fun MessageBubbleRow(
 ) {
     val strings = rememberAppStrings()
     val haptic = LocalHapticFeedback.current
-    val sentBrush = Brush.linearGradient(listOf(moodPalette.sentStart, moodPalette.sentEnd))
+    val sentBrush = remember(moodPalette.sentStart, moodPalette.sentEnd) {
+        Brush.linearGradient(listOf(moodPalette.sentStart, moodPalette.sentEnd))
+    }
     val msgType = message.resolvedType()
     val triggerLongPressPicker: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2529,19 +2585,30 @@ private fun MessageBubbleRow(
                 Spacer(Modifier.width(8.dp))
             }
 
-            val bubbleShape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (isMine) 18.dp else 4.dp,
-                bottomEnd = if (isMine) 4.dp else 18.dp,
-            )
+            val bubbleShape = remember(isMine) {
+                RoundedCornerShape(
+                    topStart = 18.dp,
+                    topEnd = 18.dp,
+                    bottomStart = if (isMine) 18.dp else 4.dp,
+                    bottomEnd = if (isMine) 4.dp else 18.dp,
+                )
+            }
 
             val bubbleModifier = Modifier
                 .widthIn(max = 300.dp)
                 .clip(bubbleShape)
                 .combinedClickable(
                     onClick = {
-                        if (showReactionPicker) onDismissReactionPicker()
+                        if (showReactionPicker) {
+                            onDismissReactionPicker()
+                        } else if (
+                            msgType != MessageType.IMAGE &&
+                            msgType != MessageType.VIDEO &&
+                            msgType != MessageType.FILE &&
+                            msgType != MessageType.CALL_LOG
+                        ) {
+                            onToggleReactionPicker()
+                        }
                     },
                     onLongClick = triggerLongPressPicker,
                 )
@@ -2668,161 +2735,183 @@ private fun MessageBubbleRow(
             }
         }
 
-        AnimatedVisibility(visible = showReactionPicker) {
+        if (showReactionPicker) {
             Surface(
-                shape = RoundedCornerShape(50),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
                 shadowElevation = 6.dp,
                 border = BorderStroke(1.dp, moodPalette.accent.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .padding(top = 6.dp, start = if (isMine) 0.dp else 38.dp)
+                    .widthIn(max = 330.dp)
                     .testTag("reaction_picker_${message.id}"),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    ReactionOptions.forEach { emoji ->
-                        val selected = currentUserReaction == emoji
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) moodPalette.accent.copy(alpha = 0.18f)
-                                    else Color.Transparent
-                                )
-                                .clickable { onSelectReaction(emoji) }
-                                .testTag("reaction_option_$emoji"),
-                        ) {
-                            Text(
-                                text = emoji,
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                        }
-                    }
-                    if (onCopyClick != null) {
-                        IconButton(
-                            onClick = onCopyClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("copy_message_option_${message.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = strings.copyMessageDesc,
-                                tint = moodPalette.accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    if (onStarClick != null) {
-                        IconButton(
-                            onClick = onStarClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("star_message_option_${message.id}"),
-                        ) {
-                            Icon(
-                                imageVector = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                contentDescription = if (isStarred) strings.unstarMessageAction else strings.starMessageAction,
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    if (onSaveMediaClick != null) {
-                        IconButton(
-                            onClick = onSaveMediaClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("save_media_option_${message.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = strings.saveToDeviceAction,
-                                tint = moodPalette.accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onPinAnchorClick,
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Row(
                         modifier = Modifier
-                            .size(36.dp)
-                            .testTag("pin_anchor_option_${message.id}"),
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.BookmarkAdd,
-                            contentDescription = strings.pinAnchorDesc,
+                        ReactionOptions.forEach { emoji ->
+                            val selected = currentUserReaction == emoji
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selected) moodPalette.accent.copy(alpha = 0.18f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable { onSelectReaction(emoji) }
+                                    .testTag("reaction_option_$emoji"),
+                            ) {
+                                Text(
+                                    text = emoji,
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 5.dp),
+                        thickness = 0.75.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (onDeleteClick != null) {
+                            MessageActionChipPill(
+                                icon = Icons.Rounded.DeleteOutline,
+                                label = strings.deleteAction,
+                                tint = ErrorRose,
+                                containerColor = ErrorRose.copy(alpha = 0.12f),
+                                onClick = onDeleteClick,
+                                testTag = "delete_message_option_${message.id}",
+                            )
+                        }
+                        if (onEditClick != null) {
+                            MessageActionChipPill(
+                                icon = Icons.Rounded.Edit,
+                                label = strings.editAction,
+                                tint = moodPalette.accent,
+                                onClick = onEditClick,
+                                testTag = "edit_message_option_${message.id}",
+                            )
+                        }
+                        MessageActionChipPill(
+                            icon = Icons.AutoMirrored.Rounded.Reply,
+                            label = strings.replyDesc,
                             tint = moodPalette.accent,
-                            modifier = Modifier.size(18.dp),
+                            onClick = {
+                                onDismissReactionPicker()
+                                onReplyClick()
+                            },
+                            testTag = "reply_message_option_${message.id}",
                         )
-                    }
-                    if (onEditClick != null) {
-                        IconButton(
-                            onClick = onEditClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("edit_message_option_${message.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = strings.editAction,
+                        if (onCopyClick != null) {
+                            MessageActionChipPill(
+                                icon = Icons.Rounded.ContentCopy,
+                                label = strings.copyMessageDesc,
                                 tint = moodPalette.accent,
-                                modifier = Modifier.size(18.dp),
+                                onClick = onCopyClick,
+                                testTag = "copy_message_option_${message.id}",
                             )
                         }
-                    }
-                    if (onForwardClick != null) {
-                        IconButton(
-                            onClick = onForwardClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("forward_message_option_${message.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Forward,
-                                contentDescription = strings.forwardAction,
+                        if (onForwardClick != null) {
+                            MessageActionChipPill(
+                                icon = Icons.AutoMirrored.Rounded.Forward,
+                                label = strings.forwardAction,
                                 tint = moodPalette.accent,
-                                modifier = Modifier.size(18.dp),
+                                onClick = onForwardClick,
+                                testTag = "forward_message_option_${message.id}",
                             )
                         }
-                    }
-                    if (onReportClick != null) {
-                        IconButton(
-                            onClick = onReportClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("report_message_option_${message.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Flag,
-                                contentDescription = strings.reportMessageAction,
-                                tint = ErrorRose,
-                                modifier = Modifier.size(18.dp),
+                        if (onStarClick != null) {
+                            MessageActionChipPill(
+                                icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                label = if (isStarred) strings.unstarMessageAction else strings.starMessageAction,
+                                tint = Color(0xFFD97706),
+                                onClick = onStarClick,
+                                testTag = "star_message_option_${message.id}",
                             )
                         }
-                    }
-                    if (onDeleteClick != null) {
-                        IconButton(
-                            onClick = onDeleteClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("delete_message_option_${message.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = strings.deleteAction,
+                        if (onSaveMediaClick != null) {
+                            MessageActionChipPill(
+                                icon = Icons.Rounded.Download,
+                                label = strings.saveToDeviceAction,
+                                tint = moodPalette.accent,
+                                onClick = onSaveMediaClick,
+                                testTag = "save_media_option_${message.id}",
+                            )
+                        }
+                        MessageActionChipPill(
+                            icon = Icons.Rounded.BookmarkAdd,
+                            label = strings.pinAnchorDesc,
+                            tint = moodPalette.accent,
+                            onClick = onPinAnchorClick,
+                            testTag = "pin_anchor_option_${message.id}",
+                        )
+                        if (onReportClick != null) {
+                            MessageActionChipPill(
+                                icon = Icons.Rounded.Flag,
+                                label = strings.reportMessageAction,
                                 tint = ErrorRose,
-                                modifier = Modifier.size(18.dp),
+                                containerColor = ErrorRose.copy(alpha = 0.10f),
+                                onClick = onReportClick,
+                                testTag = "report_message_option_${message.id}",
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MessageActionChipPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = tint,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -2919,6 +3008,7 @@ private fun MessageBubbleInner(
                     onTogglePlay = onToggleVoicePlay,
                     isActive = isActiveVoice,
                     onSeek = onSeekVoice,
+                    onLongPress = onLongPress,
                 )
             }
 

@@ -1011,10 +1011,8 @@ fun PhotoMessageContent(
     onLongPress: () -> Unit = {},
 ) {
     val strings = rememberAppStrings()
-    val isRemote = ChatImageCodec.isRemoteUrl(base64Image)
-    val bitmap = remember(base64Image) {
-        if (!isRemote) ChatImageCodec.decodeBase64ToBitmap(base64Image)?.asImageBitmap() else null
-    }
+    val isRemote = remember(base64Image) { ChatImageCodec.isRemoteUrl(base64Image) }
+    val bitmap = rememberDecodedBase64Image(if (!isRemote) base64Image else null)
     val photoModifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 140.dp, max = 230.dp)
@@ -1072,10 +1070,8 @@ fun FullscreenPhotoDialog(
     onDismiss: () -> Unit,
 ) {
     val strings = rememberAppStrings()
-    val isRemote = ChatImageCodec.isRemoteUrl(base64Image)
-    val bitmap = remember(base64Image) {
-        if (!isRemote) ChatImageCodec.decodeBase64ToBitmap(base64Image)?.asImageBitmap() else null
-    }
+    val isRemote = remember(base64Image) { ChatImageCodec.isRemoteUrl(base64Image) }
+    val bitmap = rememberDecodedBase64Image(if (!isRemote) base64Image else null)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1229,6 +1225,7 @@ fun ForwardConversationPickerSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VoiceNoteMessageContent(
     isMine: Boolean,
@@ -1238,6 +1235,7 @@ fun VoiceNoteMessageContent(
     onTogglePlay: () -> Unit,
     isActive: Boolean = isPlaying,
     onSeek: (Float) -> Unit = {},
+    onLongPress: () -> Unit = {},
 ) {
     val strings = rememberAppStrings()
     val contentColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
@@ -1249,7 +1247,13 @@ fun VoiceNoteMessageContent(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.widthIn(min = 200.dp, max = 264.dp),
+        modifier = Modifier
+            .widthIn(min = 200.dp, max = 264.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(
+                onClick = {},
+                onLongClick = onLongPress,
+            ),
     ) {
         IconButton(
             onClick = onTogglePlay,
@@ -2394,10 +2398,8 @@ fun SharedMediaGallerySheet(
                         ) {
                             items(photos, key = { it.id }) { msg ->
                                 val data = msg.mediaData.orEmpty()
-                                val isRemote = ChatImageCodec.isRemoteUrl(data)
-                                val bmp = remember(data) {
-                                    if (!isRemote) ChatImageCodec.decodeBase64ToBitmap(data)?.asImageBitmap() else null
-                                }
+                                val isRemote = remember(data) { ChatImageCodec.isRemoteUrl(data) }
+                                val bmp = rememberDecodedBase64Image(if (!isRemote) data else null)
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant,

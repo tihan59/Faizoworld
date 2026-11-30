@@ -241,6 +241,14 @@ class ExampleRobolectricTest {
       assertEquals(decodedWithPrefix!!.width, decodedWithPrefix.height)
 
       assertNull(ChatImageCodec.decodeBase64ToBitmap("https://example.com/photo.jpg"))
+
+      val cachedBefore = ChatImageCodec.getCachedImageBitmap(photoBase64)
+      assertNull(cachedBefore)
+      val decodedAsync = ChatImageCodec.decodeBase64ToImageBitmapCached(photoBase64)
+      assertNotNull(decodedAsync)
+      val cachedAfter = ChatImageCodec.getCachedImageBitmap(photoBase64)
+      assertNotNull(cachedAfter)
+
       photoFile.delete()
     }
   }
