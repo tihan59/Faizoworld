@@ -229,7 +229,7 @@ fun SoftElevatedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
 
     if (onClick != null) {
         Surface(
@@ -238,7 +238,7 @@ fun SoftElevatedCard(
             shape = shape,
             color = containerColor,
             tonalElevation = 1.dp,
-            shadowElevation = 0.dp,
+            shadowElevation = 1.dp,
             border = border,
         ) {
             Column(content = content)
@@ -249,7 +249,7 @@ fun SoftElevatedCard(
             shape = shape,
             color = containerColor,
             tonalElevation = 1.dp,
-            shadowElevation = 0.dp,
+            shadowElevation = 1.dp,
             border = border,
         ) {
             Column(content = content)

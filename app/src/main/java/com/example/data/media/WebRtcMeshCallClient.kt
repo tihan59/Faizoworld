@@ -1,6 +1,10 @@
 package com.example.data.media
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.model.MAX_GROUP_MESH_PARTICIPANTS
@@ -13,9 +17,11 @@ import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -41,6 +47,9 @@ class WebRtcMeshCallClient(
 
     @Volatile
     private var isDisposed = false
+
+    @Volatile
+    private var isLocallyMuted = false
 
     private var audioDeviceModule: JavaAudioDeviceModule? = null
     private var factory: PeerConnectionFactory? = null
@@ -89,13 +98,55 @@ class WebRtcMeshCallClient(
         }
         return try {
             ensureFactoryInitialized(appContext)
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val useHwAec = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
+            val useHwNs = runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
             val adm = JavaAudioDeviceModule.builder(appContext)
-                .setUseHardwareAcousticEchoCanceler(true)
-                .setUseHardwareNoiseSuppressor(true)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioAttributes(audioAttributes)
+                .setUseHardwareAcousticEchoCanceler(useHwAec)
+                .setUseHardwareNoiseSuppressor(useHwNs)
+                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                    override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                        Log.w(MESH_TAG, "Mesh AudioRecord init error: $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioRecordStartError(
+                        errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                        errorMessage: String?,
+                    ) {
+                        Log.w(MESH_TAG, "Mesh AudioRecord start error [$errorCode]: $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                        Log.w(MESH_TAG, "Mesh AudioRecord runtime error: $errorMessage")
+                    }
+                })
+                .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                    override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                        Log.w(MESH_TAG, "Mesh AudioTrack init error: $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioTrackStartError(
+                        errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                        errorMessage: String?,
+                    ) {
+                        Log.w(MESH_TAG, "Mesh AudioTrack start error [$errorCode]: $errorMessage")
+                    }
+
+                    override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                        Log.w(MESH_TAG, "Mesh AudioTrack runtime error: $errorMessage")
+                    }
+                })
                 .createAudioDeviceModule()
+            adm.setMicrophoneMute(isLocallyMuted)
             audioDeviceModule = adm
 
             val pcf = PeerConnectionFactory.builder()
+                .setOptions(PeerConnectionFactory.Options())
                 .setAudioDeviceModule(adm)
                 .createPeerConnectionFactory()
             factory = pcf
@@ -108,7 +159,7 @@ class WebRtcMeshCallClient(
             }
             val src = pcf.createAudioSource(audioConstraints)
             val track = pcf.createAudioTrack("faizo_mesh_audio_$localUid", src).apply {
-                setEnabled(true)
+                setEnabled(!isLocallyMuted)
                 setVolume(1.0)
             }
             audioSource = src
@@ -170,7 +221,7 @@ class WebRtcMeshCallClient(
                     remoteOffer,
                 )
             } else if (type == "answer") {
-                if (session.remoteAnswerHandledSdp == sdp || session.isRemoteDescriptionSet) return@runOnWorker
+                if (session.remoteAnswerHandledSdp == sdp) return@runOnWorker
                 session.remoteAnswerHandledSdp = sdp
                 val remoteAnswer = SessionDescription(SessionDescription.Type.ANSWER, sdp)
                 session.pc.setRemoteDescription(
@@ -213,7 +264,9 @@ class WebRtcMeshCallClient(
     }
 
     fun setMuted(muted: Boolean) {
+        isLocallyMuted = muted
         runOnWorker {
+            runCatching { audioDeviceModule?.setMicrophoneMute(muted) }
             runCatching { localAudioTrack?.setEnabled(!muted) }
         }
     }
@@ -221,6 +274,7 @@ class WebRtcMeshCallClient(
     fun dispose() {
         if (isDisposed) return
         isDisposed = true
+        isLocallyMuted = false
 
         _connectedPeerUids.value = emptySet()
         _combinedIceState.value = null
@@ -270,6 +324,7 @@ class WebRtcMeshCallClient(
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    if (isDisposed) return
                     if (newState != null) {
                         peerStates[remoteUid] = newState
                         recomputeCombinedState()
@@ -285,16 +340,20 @@ class WebRtcMeshCallClient(
                 }
 
                 override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
-                override fun onAddStream(stream: MediaStream?) = Unit
+                override fun onAddStream(stream: MediaStream?) {
+                    if (isDisposed) return
+                    stream?.audioTracks?.firstOrNull()?.let { enableRemoteAudioTrack(it) }
+                }
                 override fun onRemoveStream(stream: MediaStream?) = Unit
                 override fun onDataChannel(dataChannel: DataChannel?) = Unit
                 override fun onRenegotiationNeeded() = Unit
+                override fun onTrack(transceiver: RtpTransceiver?) {
+                    if (isDisposed) return
+                    enableRemoteAudioTrack(transceiver?.receiver?.track())
+                }
                 override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
-                    val audio = receiver?.track() as? AudioTrack
-                    audio?.apply {
-                        setEnabled(true)
-                        setVolume(1.0)
-                    }
+                    if (isDisposed) return
+                    enableRemoteAudioTrack(receiver?.track())
                 }
             },
         ) ?: return null
@@ -384,21 +443,23 @@ class WebRtcMeshCallClient(
         }
     }
 
+    private fun enableRemoteAudioTrack(track: MediaStreamTrack?) {
+        val audio = track as? AudioTrack ?: return
+        audio.setEnabled(true)
+        audio.setVolume(1.0)
+    }
+
     private fun buildIceServers(): List<PeerConnection.IceServer> {
-        val list = mutableListOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-        )
-        val turnUrl = BuildConfig.TURN_SERVER_URL.trim()
-        if (turnUrl.isNotBlank()) {
-            val builder = PeerConnection.IceServer.builder(turnUrl)
-            if (BuildConfig.TURN_USERNAME.isNotBlank()) {
-                builder.setUsername(BuildConfig.TURN_USERNAME.trim())
-            }
-            if (BuildConfig.TURN_CREDENTIAL.isNotBlank()) {
-                builder.setPassword(BuildConfig.TURN_CREDENTIAL.trim())
-            }
+        val list = WebRtcVoiceCallClient.DEFAULT_STUN_URLS
+            .map { PeerConnection.IceServer.builder(it).createIceServer() }
+            .toMutableList()
+        val turnUrls = WebRtcVoiceCallClient.parseIceUrls(BuildConfig.TURN_SERVER_URL)
+        val user = BuildConfig.TURN_USERNAME.trim()
+        val cred = BuildConfig.TURN_CREDENTIAL.trim()
+        turnUrls.forEach { url ->
+            val builder = PeerConnection.IceServer.builder(url)
+            if (user.isNotBlank()) builder.setUsername(user)
+            if (cred.isNotBlank()) builder.setPassword(cred)
             list.add(builder.createIceServer())
         }
         return list
@@ -421,6 +482,7 @@ class WebRtcMeshCallClient(
                 if (factoryGlobalsInitialized) return
                 PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .setEnableInternalTracer(false)
                         .createInitializationOptions()
                 )
                 factoryGlobalsInitialized = true

@@ -8,6 +8,7 @@ import com.example.data.firebase.friendlyFirestoreMessage
 import com.example.data.media.ChatFileMetadataReader
 import com.example.data.media.ChatImageCodec
 import com.example.data.media.ChatStorageHelper
+import com.example.data.media.FaizoCallForegroundService
 import com.example.data.media.PendingUploadsStore
 import com.example.data.media.WebRtcMeshCallClient
 import com.example.data.media.WebRtcVoiceCallClient
@@ -291,8 +292,9 @@ class ChatDetailViewModel(
     private var meshClient: WebRtcMeshCallClient? = null
     private var activeSessionCallId: String? = null
     private var webRtcRole: String? = null
-    private var answerAppliedForCallId: String? = null
-    private var calleeOfferConsumedForCallId: String? = null
+    private var lastAppliedAnswerSdp: String? = null
+    private var lastConsumedOfferSdp: String? = null
+    private var iceRestartAttemptCount: Int = 0
     private var iceCandidatesJob: Job? = null
     private var iceStateJob: Job? = null
     private var webRtcErrorJob: Job? = null
@@ -341,18 +343,22 @@ class ChatDetailViewModel(
                 val client = webRtcClient ?: return@collect
                 client.setMuted(currentUserId in call.mutedUids)
 
+                val answerSdp = call.answerSdp
                 if (webRtcRole == "caller" &&
-                    !call.answerSdp.isNullOrBlank() &&
-                    answerAppliedForCallId != call.id
+                    !answerSdp.isNullOrBlank() &&
+                    lastAppliedAnswerSdp != answerSdp
                 ) {
-                    answerAppliedForCallId = call.id
-                    client.applyRemoteAnswer(call.answerSdp)
-                } else if (webRtcRole == "callee" &&
-                    !call.offerSdp.isNullOrBlank() &&
-                    calleeOfferConsumedForCallId != call.id
-                ) {
-                    calleeOfferConsumedForCallId = call.id
-                    startCalleeAnswerFlow(client, call, call.offerSdp)
+                    lastAppliedAnswerSdp = answerSdp
+                    client.applyRemoteAnswer(answerSdp)
+                } else {
+                    val offerSdp = call.offerSdp
+                    if (webRtcRole == "callee" &&
+                        !offerSdp.isNullOrBlank() &&
+                        lastConsumedOfferSdp != offerSdp
+                    ) {
+                        lastConsumedOfferSdp = offerSdp
+                        startCalleeAnswerFlow(client, call, offerSdp)
+                    }
                 }
             }
         }
@@ -1518,7 +1524,7 @@ class ChatDetailViewModel(
                 observeRemoteIceCandidates(call.id)
                 val existingOffer = call.offerSdp
                 if (!existingOffer.isNullOrBlank()) {
-                    calleeOfferConsumedForCallId = call.id
+                    lastConsumedOfferSdp = existingOffer
                     startCalleeAnswerFlow(client, call, existingOffer)
                 }
             }
@@ -1585,11 +1591,29 @@ class ChatDetailViewModel(
         webRtcClient = client
         activeSessionCallId = callId
         webRtcRole = role
-        answerAppliedForCallId = null
-        calleeOfferConsumedForCallId = null
+        lastAppliedAnswerSdp = null
+        lastConsumedOfferSdp = null
+        iceRestartAttemptCount = 0
 
         iceStateJob = viewModelScope.launch {
-            client.iceState.collect { _callIceState.value = it }
+            client.iceState.collect { state ->
+                _callIceState.value = state
+                val currentCall = activeCallState.value
+                if (role == "caller" &&
+                    state == PeerConnection.IceConnectionState.FAILED &&
+                    iceRestartAttemptCount < 2 &&
+                    currentCall != null &&
+                    currentCall.id == callId &&
+                    currentCall.isConnected()
+                ) {
+                    iceRestartAttemptCount += 1
+                    client.restartIceAsCaller(isVideo = currentCall.isVideoCall()) { newOffer ->
+                        viewModelScope.launch {
+                            repository.setCallOfferSdp(conversationId, callId, newOffer)
+                        }
+                    }
+                }
+            }
         }
         webRtcErrorJob = viewModelScope.launch {
             client.callError.collect { err ->
@@ -1759,9 +1783,11 @@ class ChatDetailViewModel(
         meshClient = null
         activeSessionCallId = null
         webRtcRole = null
-        answerAppliedForCallId = null
-        calleeOfferConsumedForCallId = null
+        lastAppliedAnswerSdp = null
+        lastConsumedOfferSdp = null
+        iceRestartAttemptCount = 0
         _callIceState.value = null
+        appContext?.let { FaizoCallForegroundService.stop(it) }
     }
 
     fun declineVoiceCall(

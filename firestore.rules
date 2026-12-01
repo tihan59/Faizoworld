@@ -351,9 +351,11 @@ service cloud.firestore {
     function isValidSameMemberUpdate() {
       return (
         // Action 1: Send message updates preview & unreadCounts (and may clear own typing state)
-        (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'updatedAt']) ||
-         (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'typingUpdatedAt', 'updatedAt']) &&
-          isOwnTypingMutation())) ||
+        (incoming().diff(existing()).affectedKeys().hasAll(['lastMessageSenderId', 'unreadCounts']) &&
+         incoming().lastMessageSenderId == request.auth.uid &&
+         (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'updatedAt']) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'typingUpdatedAt', 'updatedAt']) &&
+           isOwnTypingMutation()))) ||
         // Action 2: Mark conversation read (reset own unread count and optionally record own lastReadAt)
         (incoming().diff(existing()).affectedKeys().hasOnly(['unreadCounts', 'lastReadAt', 'updatedAt']) &&
          isOwnReadMutation()) ||

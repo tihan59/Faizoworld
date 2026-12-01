@@ -5,8 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
@@ -29,6 +31,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
 import androidx.core.graphics.scale
+import com.example.R
 import com.example.data.model.AudioRouteOption
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -586,6 +589,7 @@ object IncomingRingtoneCoordinator {
 class VoiceCallAudioController(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var ringtone: Ringtone? = null
+    private var ringtonePlayer: MediaPlayer? = null
     private var ringbackJob: Job? = null
     private var ringbackToneGenerator: ToneGenerator? = null
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -593,6 +597,9 @@ class VoiceCallAudioController(private val context: Context) {
     private var previousMode: Int = AudioManager.MODE_NORMAL
     private var previousSpeaker: Boolean = false
     private var activeSession: Boolean = false
+    private var hasUserChangedRoute: Boolean = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var legacyFocusGranted: Boolean = false
     private var callbackRegistered: Boolean = false
     private var commListenerRegistered: Boolean = false
 
@@ -623,26 +630,76 @@ class VoiceCallAudioController(private val context: Context) {
         null
     }
 
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { /* keep call route managed cleanly */ }
+
     fun startAudioSession(speakerOn: Boolean) {
         stopRingtone()
         audioManager?.let { am ->
-            if (!activeSession) {
+            val isNewSession = !activeSession
+            if (isNewSession) {
                 previousMode = am.mode
                 @Suppress("DEPRECATION")
                 previousSpeaker = am.isSpeakerphoneOn
                 activeSession = true
+                hasUserChangedRoute = false
             }
+            requestCallAudioFocus(am)
             runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
             registerDeviceListeners(am)
             refreshAvailableRoutes()
-            val routes = _availableAudioRoutes.value
-            val initialRoute = when {
-                AudioRouteOption.BLUETOOTH in routes -> AudioRouteOption.BLUETOOTH
-                AudioRouteOption.WIRED_HEADSET in routes -> AudioRouteOption.WIRED_HEADSET
-                speakerOn -> AudioRouteOption.SPEAKER
-                else -> AudioRouteOption.EARPIECE
+            if (isNewSession || !hasUserChangedRoute) {
+                val routes = _availableAudioRoutes.value
+                val initialRoute = when {
+                    AudioRouteOption.BLUETOOTH in routes -> AudioRouteOption.BLUETOOTH
+                    AudioRouteOption.WIRED_HEADSET in routes -> AudioRouteOption.WIRED_HEADSET
+                    speakerOn -> AudioRouteOption.SPEAKER
+                    else -> AudioRouteOption.EARPIECE
+                }
+                applyAudioRoute(am, initialRoute)
             }
-            selectAudioRoute(initialRoute)
+        }
+    }
+
+    private fun requestCallAudioFocus(am: AudioManager) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest == null) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(true)
+                        .setOnAudioFocusChangeListener(focusChangeListener)
+                        .build()
+                    am.requestAudioFocus(req)
+                    audioFocusRequest = req
+                }
+            } else if (!legacyFocusGranted) {
+                @Suppress("DEPRECATION")
+                val res = am.requestAudioFocus(
+                    focusChangeListener,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                )
+                legacyFocusGranted = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        }
+    }
+
+    private fun abandonCallAudioFocus(am: AudioManager) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { req ->
+                    am.abandonAudioFocusRequest(req)
+                }
+                audioFocusRequest = null
+            } else if (legacyFocusGranted) {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(focusChangeListener)
+                legacyFocusGranted = false
+            }
         }
     }
 
@@ -672,6 +729,11 @@ class VoiceCallAudioController(private val context: Context) {
 
     fun selectAudioRoute(route: AudioRouteOption) {
         val am = audioManager ?: return
+        hasUserChangedRoute = true
+        applyAudioRoute(am, route)
+    }
+
+    private fun applyAudioRoute(am: AudioManager, route: AudioRouteOption) {
         _activeAudioRoute.value = route
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -763,27 +825,58 @@ class VoiceCallAudioController(private val context: Context) {
 
     fun startIncomingRingtone() {
         IncomingRingtoneCoordinator.register(this)
-        if (ringtone?.isPlaying == true) return
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val r = RingtoneManager.getRingtone(context, uri)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                r?.isLooping = true
+        if (ringtone?.isPlaying == true || ringtonePlayer?.isPlaying == true) return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val systemUri = runCatching {
+            RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        }.getOrNull()
+        val systemIsSilent = systemUri == null ||
+            systemUri == Uri.EMPTY ||
+            systemUri.toString().contains("silent", ignoreCase = true)
+
+        val playedSystem = if (!systemIsSilent) {
+            runCatching {
+                val r = RingtoneManager.getRingtone(context, systemUri) ?: return@runCatching false
+                r.audioAttributes = attrs
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    r.isLooping = true
+                }
+                r.play()
+                ringtone = r
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        if (!playedSystem) {
+            runCatching {
+                val player = MediaPlayer().apply {
+                    setAudioAttributes(attrs)
+                    val ringUri = Uri.parse("android.resource://${context.packageName}/${R.raw.faizo_call_ring}")
+                    setDataSource(context, ringUri)
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+                ringtonePlayer = player
+            }.onFailure { e ->
+                Log.w(MEDIA_TAG, "Unable to start fallback incoming ringtone", e)
             }
-            r?.play()
-            ringtone = r
-        } catch (e: Exception) {
-            Log.w(MEDIA_TAG, "Unable to start ringtone", e)
         }
     }
 
     fun stopRingtone() {
         IncomingRingtoneCoordinator.unregister(this)
-        try {
-            ringtone?.stop()
-        } catch (_: Exception) {
-        }
+        runCatching { ringtone?.stop() }
         ringtone = null
+        runCatching { ringtonePlayer?.stop() }
+        runCatching { ringtonePlayer?.release() }
+        ringtonePlayer = null
     }
 
     fun stopAudioSession() {
@@ -791,8 +884,10 @@ class VoiceCallAudioController(private val context: Context) {
         stopRingbackTone()
         if (!activeSession) return
         activeSession = false
+        hasUserChangedRoute = false
         audioManager?.let { am ->
             unregisterDeviceListeners(am)
+            abandonCallAudioFocus(am)
             try {
                 @Suppress("DEPRECATION")
                 runCatching {

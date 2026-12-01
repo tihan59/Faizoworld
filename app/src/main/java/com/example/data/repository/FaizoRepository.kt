@@ -37,7 +37,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -48,6 +47,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 class FaizoRepository(
@@ -55,7 +55,7 @@ class FaizoRepository(
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
+        db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
@@ -703,7 +703,7 @@ class FaizoRepository(
                 return Result.success(emptyList())
             }
 
-            // 1. Query ALL conversations for this user from Firestore
+            // 1. Query ALL conversations for this user directly from Firestore
             val convSnapshot = db.collection("conversations")
                 .whereArrayContains("memberUids", uid)
                 .get()
@@ -717,8 +717,7 @@ class FaizoRepository(
 
             val nowMillis = System.currentTimeMillis()
 
-            // 2. Run member-scoped Firestore message subcollection queries in bounded chunks
-            //    to search across all conversations by participant name or keyword content
+            // 2. Search across conversation metadata AND message subcollections in parallel batches
             val matches = coroutineScope {
                 conversations.chunked(15).flatMap { batch ->
                     batch.map { conv ->
@@ -726,7 +725,7 @@ class FaizoRepository(
                             val metadataMatch = matchConversationMetadata(conv, uid, trimmed)
                             val msgPath = "conversations/${conv.id}/messages"
                             currentPath = msgPath
-                            val messages = try {
+                            val msgSnapshot = try {
                                 db.collection("conversations")
                                     .document(conv.id)
                                     .collection("messages")
@@ -734,15 +733,22 @@ class FaizoRepository(
                                     .limit(300)
                                     .get()
                                     .await()
-                                    .toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                                    .filterNot { it.isTemporaryNote() && it.isExpired(nowMillis) }
-                                    .sortedByDescending { (it.createdAt ?: Timestamp(0, 0)).toDate().time }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 handleFirestoreError(e, OperationType.LIST, msgPath)
                                 throw e
                             }
+
+                            val clearedMs = conv.clearedAtMillisFor(uid)
+                            val messages = msgSnapshot
+                                .toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                .sortedByDescending { (it.createdAt ?: Timestamp(0, 0)).toDate().time }
+                                .filter { msg ->
+                                    val msgMs = msg.createdAt?.toDate()?.time
+                                    (clearedMs == null || msgMs == null || msgMs > clearedMs) &&
+                                        !(msg.isTemporaryNote() && msg.isExpired(nowMillis))
+                                }
 
                             val matchedMessages = messages.filter { msg ->
                                 matchesSearchKeywords(msg.text, trimmed) ||
@@ -916,13 +922,15 @@ class FaizoRepository(
             convRef.set(groupPayload).await()
 
             // Create initial welcome message after parent conversation exists
+            val welcomeText = "Assalamu Alaikum! Welcome to $trimmedTitle on FaizoWorld."
+            val senderDisplayName = currentUser.name.take(50).ifBlank { "Member" }
             val msgRef = convRef.collection("messages").document()
             msgRef.set(
                 mapOf(
                     "conversationId" to convId,
                     "senderId" to uid,
-                    "senderName" to currentUser.name.take(50).ifBlank { "Member" },
-                    "text" to "Assalamu Alaikum! Welcome to $trimmedTitle on FaizoWorld.",
+                    "senderName" to senderDisplayName,
+                    "text" to welcomeText,
                     "memberUids" to memberUids,
                     "reactions" to emptyMap<String, String>(),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -1027,19 +1035,25 @@ class FaizoRepository(
                 MessageType.TEXT -> trimmed
             }.take(500)
 
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+            val safeReplyMsgId = replyToMessage?.id?.take(128)?.ifBlank { null }
+            val safeReplySender = replyToMessage?.senderName?.take(50)?.ifBlank { null }
+            val safeReplySnippet = replyToMessage?.text?.take(160)?.ifBlank { null }
+            val safeMediaDuration = mediaDurationSec?.coerceIn(0L, 86400L)
+
             val msgPayload = mapOf<String, Any?>(
                 "conversationId" to conversation.id,
                 "senderId" to uid,
-                "senderName" to senderName.trim().take(50).ifBlank { "Member" },
+                "senderName" to safeSenderName,
                 "text" to trimmed,
                 "messageType" to messageType.raw,
                 "mediaData" to mediaData,
-                "mediaDurationSec" to mediaDurationSec?.coerceIn(0L, 86400L),
+                "mediaDurationSec" to safeMediaDuration,
                 "fileName" to cleanFileName,
                 "fileSizeBytes" to cleanFileSize,
-                "replyToMessageId" to replyToMessage?.id?.take(128)?.ifBlank { null },
-                "replyToSenderName" to replyToMessage?.senderName?.take(50)?.ifBlank { null },
-                "replyToSnippet" to replyToMessage?.text?.take(160)?.ifBlank { null },
+                "replyToMessageId" to safeReplyMsgId,
+                "replyToSenderName" to safeReplySender,
+                "replyToSnippet" to safeReplySnippet,
                 "ttlSeconds" to ttlSeconds,
                 "memberUids" to conversation.memberUids,
                 "reactions" to emptyMap<String, String>(),
@@ -1162,16 +1176,20 @@ class FaizoRepository(
                 MessageType.IMAGE, MessageType.VOICE, MessageType.VIDEO, MessageType.FILE -> msgType.raw
                 else -> MessageType.TEXT.raw
             }
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+            val cleanFileName = sourceMessage.fileName?.trim()?.take(140)?.ifBlank { null }
+            val cleanFileSize = sourceMessage.fileSizeBytes?.coerceIn(0L, 104_857_600L)
+
             val payload = mapOf<String, Any?>(
                 "conversationId" to targetConversation.id,
                 "senderId" to uid,
-                "senderName" to senderName.trim().take(50).ifBlank { "Member" },
+                "senderName" to safeSenderName,
                 "text" to trimmedText,
                 "messageType" to forwardedType,
                 "mediaData" to sourceMessage.mediaData,
                 "mediaDurationSec" to sourceMessage.mediaDurationSec,
-                "fileName" to sourceMessage.fileName?.trim()?.take(140)?.ifBlank { null },
-                "fileSizeBytes" to sourceMessage.fileSizeBytes?.coerceIn(0L, 104_857_600L),
+                "fileName" to cleanFileName,
+                "fileSizeBytes" to cleanFileSize,
                 "forwardedFromName" to forwardedOrigin,
                 "memberUids" to targetConversation.memberUids,
                 "reactions" to emptyMap<String, String>(),
@@ -1229,6 +1247,7 @@ class FaizoRepository(
         return try {
             val uid = requireUserId()
             require(message.senderId == uid) { "Only the sender can delete this message." }
+
             val convRef = db.collection("conversations").document(conversation.id)
             val msgRef = convRef.collection("messages").document(message.id)
             val batch = db.batch()
@@ -1460,17 +1479,14 @@ class FaizoRepository(
         return try {
             val uid = requireUserId()
             require(emoji.isNotBlank() && emoji.length <= 16)
-            val msgRef = db.collection("conversations")
+            val nextEmoji = if (currentUserReaction == emoji) null else emoji
+            val value: Any = nextEmoji ?: FieldValue.delete()
+            db.collection("conversations")
                 .document(conversationId)
                 .collection("messages")
                 .document(messageId)
-
-            val value: Any = if (currentUserReaction == emoji) {
-                FieldValue.delete()
-            } else {
-                emoji
-            }
-            msgRef.update(mapOf("reactions.$uid" to value)).await()
+                .update(mapOf("reactions.$uid" to value))
+                .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1488,12 +1504,13 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId/messages/$messageId"
         return try {
             val uid = requireUserId()
-            val msgRef = db.collection("conversations")
+            val value: Any = if (starred) true else FieldValue.delete()
+            db.collection("conversations")
                 .document(conversationId)
                 .collection("messages")
                 .document(messageId)
-            val value: Any = if (starred) true else FieldValue.delete()
-            msgRef.update(mapOf("starredBy.$uid" to value)).await()
+                .update(mapOf("starredBy.$uid" to value))
+                .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1684,13 +1701,15 @@ class FaizoRepository(
 
             val addedNames = boundedAdditions.joinToString(", ") { it.name.ifBlank { "Friend" } }
             val safeActor = actorName.trim().take(50).ifBlank { "Someone" }
+            val sysText = "$safeActor added $addedNames to the group."
             runCatching {
-                convRef.collection("messages").document().set(
+                val msgRef = convRef.collection("messages").document()
+                msgRef.set(
                     mapOf(
                         "conversationId" to conversation.id,
                         "senderId" to uid,
                         "senderName" to safeActor,
-                        "text" to "$safeActor added $addedNames to the group.",
+                        "text" to sysText,
                         "memberUids" to nextUids,
                         "reactions" to emptyMap<String, String>(),
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -1785,13 +1804,15 @@ class FaizoRepository(
             convRef.update(updates).await()
 
             val safeActor = actorName.trim().take(50).ifBlank { "Creator" }
+            val removedText = "$safeActor removed $removedName from the group."
             runCatching {
-                convRef.collection("messages").document().set(
+                val msgRef = convRef.collection("messages").document()
+                msgRef.set(
                     mapOf(
                         "conversationId" to conversation.id,
                         "senderId" to uid,
                         "senderName" to safeActor,
-                        "text" to "$safeActor removed $removedName from the group.",
+                        "text" to removedText,
                         "memberUids" to nextUids,
                         "reactions" to emptyMap<String, String>(),
                         "createdAt" to FieldValue.serverTimestamp(),

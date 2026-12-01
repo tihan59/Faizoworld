@@ -80,7 +80,7 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp),
+                            .height(152.dp),
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_hero_bangladesh_1795277799002),
@@ -94,13 +94,40 @@ fun HomeScreen(
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.52f),
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.44f),
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.90f),
                                         )
                                     )
                                 )
                                 .padding(18.dp),
                         ) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .testTag("home_open_chats_pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = if (strings.isBangla) "চ্যাট খুলুন" else "Open Chats",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.align(Alignment.BottomStart),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -108,7 +135,7 @@ fun HomeScreen(
                                 UserAvatar(
                                     name = user.name,
                                     colorIndex = user.avatarColorIndex,
-                                    size = 50.dp,
+                                    size = 52.dp,
                                     avatarData = user.avatarData,
                                 )
                                 Spacer(Modifier.width(14.dp))
@@ -136,7 +163,7 @@ fun HomeScreen(
                                                 "${user.phoneNumber} • ${strings.readyToChat}"
                                             },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.9f),
+                                            color = Color.White.copy(alpha = 0.94f),
                                         )
                                     }
                                 }
@@ -258,21 +285,28 @@ private fun FeatureActionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accentColor.copy(alpha = 0.12f)),
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                accentColor.copy(alpha = 0.18f),
+                                accentColor.copy(alpha = 0.08f),
+                            )
+                        )
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = title,
                     tint = accentColor,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(25.dp),
                 )
             }
 

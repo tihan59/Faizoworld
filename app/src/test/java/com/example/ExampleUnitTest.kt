@@ -1,10 +1,14 @@
 package com.example
 
+import android.content.pm.ServiceInfo
+import android.os.Build
 import com.example.data.firebase.PhoneAndLookupUtils
 import com.example.data.firebase.ReleaseAppCheckStrategy
 import com.example.data.firebase.resolveAppCheckStrategy
 import com.example.data.media.ChatFileMetadataReader
+import com.example.data.media.FaizoCallForegroundService
 import com.example.data.media.WebRtcMeshCallClient
+import com.example.data.notifications.CallNotificationActionReceiver
 import com.example.data.model.AppLanguage
 import com.example.data.model.AudioRouteOption
 import com.example.data.model.CallHistoryItem
@@ -23,6 +27,9 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VoiceCallSession
 import com.example.data.repository.AiChatHelperRepository
 import com.example.data.repository.FaizoRepository
+import com.example.data.media.WebRtcVoiceCallClient
+import com.example.data.notifications.FaizoNotificationHelper
+import com.example.ui.components.PRIVACY_CONTACT_EMAIL
 import com.example.ui.components.extractLinkRanges
 import com.example.ui.components.isMissedOrDeclinedCallLog
 import com.example.ui.components.isPdfDocument
@@ -30,6 +37,7 @@ import com.example.ui.components.isVideoCallLog
 import com.example.ui.components.localizedCallLogDisplay
 import com.example.ui.screens.SPLASH_CAPTION_TEXT
 import com.example.ui.screens.SPLASH_DURATION_MS
+import com.example.ui.screens.defaultSpeakerForCall
 import com.example.ui.screens.shouldKeepOrOpenCallModal
 import com.example.ui.shouldNotifyInAppMessage
 import com.example.ui.shouldPlayInAppMessageSound
@@ -46,6 +54,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.webrtc.CameraEnumerationAndroid
 import java.util.Date
 
 class ExampleUnitTest {
@@ -823,5 +832,84 @@ class ExampleUnitTest {
                 isBlockedSender = false,
             )
         )
+    }
+
+    @Test
+    fun privacyEmail_notificationChannels_andCallDefaults_matchExpectedConfig() {
+        assertEquals("zenthionixhelp@gmail.com", PRIVACY_CONTACT_EMAIL)
+        assertEquals("faizo_messages_v4", FaizoNotificationHelper.CHANNEL_MESSAGES)
+        assertEquals("faizo_calls_v2", FaizoNotificationHelper.CHANNEL_CALLS)
+        assertNotEquals(
+            FaizoNotificationHelper.CHANNEL_CALLS,
+            FaizoNotificationHelper.CHANNEL_CALL_ONGOING,
+        )
+        assertTrue(defaultSpeakerForCall(isVideo = true))
+        assertFalse(defaultSpeakerForCall(isVideo = false))
+    }
+
+    @Test
+    fun webRtcHelpers_parseIceUrlsAndSelectPreferredCaptureFormat() {
+        val parsed = WebRtcVoiceCallClient.parseIceUrls("turn:a.example:3478, turns:b.example:5349 ; turn:a.example:3478 ; ")
+        assertEquals(listOf("turn:a.example:3478", "turns:b.example:5349"), parsed)
+
+        assertEquals(
+            Triple(640, 480, 24),
+            WebRtcVoiceCallClient.selectPreferredCaptureFormat(emptyList()),
+        )
+
+        val formats = listOf(
+            CameraEnumerationAndroid.CaptureFormat(1920, 1080, 15000, 30000),
+            CameraEnumerationAndroid.CaptureFormat(640, 480, 15000, 30000),
+            CameraEnumerationAndroid.CaptureFormat(320, 240, 15, 20),
+        )
+        assertEquals(
+            Triple(640, 480, 24),
+            WebRtcVoiceCallClient.selectPreferredCaptureFormat(formats),
+        )
+
+        val cappedFpsFormats = listOf(
+            CameraEnumerationAndroid.CaptureFormat(640, 480, 10, 18),
+        )
+        assertEquals(
+            Triple(640, 480, 18),
+            WebRtcVoiceCallClient.selectPreferredCaptureFormat(cappedFpsFormats),
+        )
+    }
+
+    @Test
+    fun callForegroundServiceType_handlesSdkLevelsAndCameraPermissionsSafely() {
+        assertEquals(
+            0,
+            FaizoCallForegroundService.resolveForegroundServiceType(
+                sdkInt = Build.VERSION_CODES.Q,
+                isVideo = true,
+                hasCameraPermission = true,
+            ),
+        )
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            FaizoCallForegroundService.resolveForegroundServiceType(
+                sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                isVideo = false,
+                hasCameraPermission = true,
+            ),
+        )
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
+            FaizoCallForegroundService.resolveForegroundServiceType(
+                sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                isVideo = true,
+                hasCameraPermission = true,
+            ),
+        )
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            FaizoCallForegroundService.resolveForegroundServiceType(
+                sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                isVideo = true,
+                hasCameraPermission = false,
+            ),
+        )
+        assertEquals("com.example.action.OPEN_CALL", CallNotificationActionReceiver.ACTION_OPEN_CALL)
     }
 }

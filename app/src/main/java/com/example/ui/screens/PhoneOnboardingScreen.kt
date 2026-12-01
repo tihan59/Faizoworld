@@ -63,7 +63,15 @@ fun PhoneOnboardingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.05f),
+                    )
+                )
+            )
             .safeDrawingPadding(),
         contentAlignment = Alignment.Center,
     ) {
@@ -218,14 +226,15 @@ fun PhoneOnboardingScreen(
                     Button(
                         onClick = onCompleteProfile,
                         enabled = !state.isSubmitting,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .height(54.dp)
                             .testTag("complete_phone_onboarding_button"),
                     ) {
                         if (state.isSubmitting) {

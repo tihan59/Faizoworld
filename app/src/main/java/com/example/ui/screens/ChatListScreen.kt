@@ -262,12 +262,12 @@ fun ChatListScreen(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(26.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -320,7 +320,13 @@ fun ChatListScreen(
                         FilterChip(
                             selected = activeFilter == filter,
                             onClick = { onFilterSelect(filter) },
-                            label = { Text(label) },
+                            label = {
+                                Text(
+                                    text = label,
+                                    fontWeight = if (activeFilter == filter) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            },
+                            shape = RoundedCornerShape(50),
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -828,6 +834,11 @@ private fun ConversationRowCard(
 
     Box(modifier = modifier.fillMaxWidth()) {
         SoftElevatedCard(
+            containerColor = if (unreadCount > 0) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))

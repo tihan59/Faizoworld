@@ -154,7 +154,7 @@ fun LoginScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(152.dp),
+                        .height(164.dp),
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_hero_bangladesh_1795277799002),
@@ -168,12 +168,12 @@ fun LoginScreen(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.90f),
                                     )
                                 )
                             )
-                            .padding(18.dp),
+                            .padding(20.dp),
                         contentAlignment = Alignment.BottomStart,
                     ) {
                         Column {
@@ -187,7 +187,7 @@ fun LoginScreen(
                             Text(
                                 text = strings.welcomeSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.94f),
+                                color = Color.White.copy(alpha = 0.95f),
                             )
                         }
                     }
@@ -237,6 +237,7 @@ fun LoginScreen(
                         onClick = { onGoogleSignInClick(context, credentialManager) },
                         enabled = !state.isGoogleSigningIn && !state.isCheckingAutoSignIn,
                         shape = RoundedCornerShape(16.dp),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp, pressedElevation = 1.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -346,7 +347,11 @@ private fun CapabilityBadge(
     label: String,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        border = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        ),
         shape = RoundedCornerShape(50),
     ) {
         Row(

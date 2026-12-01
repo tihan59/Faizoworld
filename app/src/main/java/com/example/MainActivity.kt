@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.data.firebase.configureAppCheck
@@ -19,6 +20,8 @@ import com.example.ui.FaizoWorldApp
 class MainActivity : ComponentActivity() {
     private var pendingConversationId by mutableStateOf<String?>(null)
     private var pendingAutoAcceptCallId by mutableStateOf<String?>(null)
+    private var pendingOpenCallId by mutableStateOf<String?>(null)
+    private var pendingOpenCallSeq by mutableIntStateOf(0)
     private var skipSplashOnLaunch by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,9 +40,12 @@ class MainActivity : ComponentActivity() {
                 skipSplash = skipSplashOnLaunch,
                 deepLinkConversationId = pendingConversationId,
                 deepLinkAutoAcceptCallId = pendingAutoAcceptCallId,
+                deepLinkOpenCallId = pendingOpenCallId,
+                deepLinkOpenCallSeq = pendingOpenCallSeq,
                 onDeepLinkConsumed = {
                     pendingConversationId = null
                     pendingAutoAcceptCallId = null
+                    pendingOpenCallId = null
                 },
                 onCallLockScreenStateChange = { active ->
                     updateLockScreenCallFlags(active || !pendingAutoAcceptCallId.isNullOrBlank())
@@ -74,6 +80,9 @@ class MainActivity : ComponentActivity() {
             FaizoNotificationHelper.cancelCallNotification(applicationContext, callId)
             pendingAutoAcceptCallId = callId
             requestKeyguardUnlockIfNeeded()
+        } else if (isOpenCallIntent(intent) && !callId.isNullOrBlank()) {
+            pendingOpenCallId = callId
+            pendingOpenCallSeq += 1
         }
     }
 
@@ -130,6 +139,11 @@ class MainActivity : ComponentActivity() {
         internal fun isAcceptCallIntent(intent: Intent?): Boolean {
             val action = intent?.getStringExtra(FaizoNotificationHelper.EXTRA_CALL_ACTION)
             return action == CallNotificationActionReceiver.ACTION_ACCEPT_CALL && isIncomingCallIntent(intent)
+        }
+
+        internal fun isOpenCallIntent(intent: Intent?): Boolean {
+            val action = intent?.getStringExtra(FaizoNotificationHelper.EXTRA_CALL_ACTION)
+            return action == CallNotificationActionReceiver.ACTION_OPEN_CALL && isIncomingCallIntent(intent)
         }
     }
 }

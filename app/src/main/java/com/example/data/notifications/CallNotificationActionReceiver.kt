@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.example.R
 import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.media.FaizoCallForegroundService
 import com.example.data.media.IncomingRingtoneCoordinator
@@ -12,7 +11,6 @@ import com.example.data.model.AppLanguage
 import com.example.data.repository.FaizoRepository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -47,10 +45,7 @@ class CallNotificationActionReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = FirebaseFirestore.getInstance(
-                    appCtx.getString(R.string.firestore_database_id)
-                )
-                val repo = FaizoRepository(db)
+                val repo = FaizoRepository(appCtx)
                 val isBangla = runCatching {
                     withTimeoutOrNull(800L) {
                         ThemePreferencesRepository(appCtx).appLanguage.first() == AppLanguage.BANGLA
@@ -129,5 +124,6 @@ class CallNotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_ACCEPT_CALL = "com.example.action.ACCEPT_CALL"
         const val ACTION_DECLINE_CALL = "com.example.action.DECLINE_CALL"
         const val ACTION_END_CALL = "com.example.action.END_CALL"
+        const val ACTION_OPEN_CALL = "com.example.action.OPEN_CALL"
     }
 }

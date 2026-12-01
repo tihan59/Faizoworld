@@ -30,12 +30,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.SurfaceTexture
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.view.TextureView
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -94,6 +97,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,13 +159,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.webrtc.EglBase
+import org.webrtc.EglRenderer
+import org.webrtc.GlRectDrawer
 import org.webrtc.PeerConnection
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 data class ChatMoodPalette(
     val backdropTop: Color,
@@ -306,6 +314,8 @@ fun VoiceCallBanner(
     val isIncoming = (call.isRinging() && call.callerId != currentUserId) ||
         (call.isConnected() && !isJoined && call.memberUids.size > 2)
     val isVideo = call.isVideoCall()
+    val isIceLive = iceState == PeerConnection.IceConnectionState.CONNECTED ||
+        iceState == PeerConnection.IceConnectionState.COMPLETED
     val iceLabel = when (iceState) {
         PeerConnection.IceConnectionState.CONNECTED,
         PeerConnection.IceConnectionState.COMPLETED -> if (isVideo) strings.webrtcLiveVideo else strings.webrtcLiveAudio
@@ -314,11 +324,11 @@ fun VoiceCallBanner(
         else -> strings.webrtcConnecting
     }
     Surface(
-        color = if (call.isConnected()) SuccessEmerald.copy(alpha = 0.16f)
-        else MaterialTheme.colorScheme.primaryContainer,
+        color = if (call.isConnected()) SuccessEmerald.copy(alpha = 0.14f)
+        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
         border = BorderStroke(
             width = 1.dp,
-            color = if (call.isConnected()) SuccessEmerald else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+            color = if (call.isConnected()) SuccessEmerald.copy(alpha = 0.72f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -333,19 +343,22 @@ fun VoiceCallBanner(
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(if (call.isConnected()) SuccessEmerald else MaterialTheme.colorScheme.primary),
+                    .background(
+                        if (call.isConnected()) SuccessEmerald
+                        else MaterialTheme.colorScheme.primary
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when {
@@ -355,6 +368,7 @@ fun VoiceCallBanner(
                     },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -362,28 +376,33 @@ fun VoiceCallBanner(
                     text = if (isIncoming) {
                         if (isVideo) strings.incomingVideoCallSubtitle else strings.incomingCallSubtitle
                     } else {
-                        strings.tapForCallControls
+                        if (isIceLive) strings.tapForCallControls else "$iceLabel • ${strings.tapForCallControls}"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (isIncoming) {
                 Button(
                     onClick = onAccept,
+                    shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(containerColor = SuccessEmerald, contentColor = Color.White),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     modifier = Modifier.minimumInteractiveComponentSize(),
                 ) {
-                    Text(strings.acceptCall)
+                    Text(strings.acceptCall, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.width(6.dp))
                 OutlinedButton(
                     onClick = onDecline,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, ErrorRose.copy(alpha = 0.45f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.minimumInteractiveComponentSize(),
                 ) {
-                    Text(strings.declineCall, color = ErrorRose)
+                    Text(strings.declineCall, color = ErrorRose, style = MaterialTheme.typography.labelMedium)
                 }
             } else {
                 IconButton(
@@ -426,9 +445,11 @@ fun VoiceCallModalDialog(
     val strings = rememberAppStrings()
     val isMuted = currentUserId in call.mutedUids
     val animatedScale by animateFloatAsState(
-        targetValue = if (call.isConnected() && !isMuted) 1f + (micLevel * 0.25f) else 1f,
+        targetValue = if (call.isConnected() && !isMuted) 1f + (micLevel * 0.22f) else 1f,
         label = "call_pulse",
     )
+    val isIceLive = iceState == PeerConnection.IceConnectionState.CONNECTED ||
+        iceState == PeerConnection.IceConnectionState.COMPLETED
     val iceLabel = when (iceState) {
         PeerConnection.IceConnectionState.CONNECTED,
         PeerConnection.IceConnectionState.COMPLETED -> strings.webrtcLiveAudio
@@ -442,162 +463,359 @@ fun VoiceCallModalDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            color = Color(0xFF0F172A),
+            color = Color(0xFF0B1221),
             contentColor = Color.White,
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(30.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
             modifier = Modifier
-                .padding(20.dp)
+                .padding(18.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF132242),
+                                Color(0xFF0B1221),
+                            )
+                        )
+                    )
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = strings.faizoVoiceHeader,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFF38BDF8),
-                    )
-                    IconButton(onClick = onDismissMinimized) {
-                        Icon(Icons.Rounded.Close, contentDescription = strings.minimizeCallDesc, tint = Color.White)
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                Box(
-                    modifier = Modifier
-                        .size((96 * animatedScale).dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(Color(0xFF3F51B5), Color(0xFF0EA5E9)))
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(44.dp),
-                    )
-                }
-
-                Spacer(Modifier.height(18.dp))
-
-                Text(
-                    text = conversationTitle,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = when {
-                        call.isRinging() -> strings.callingViaFaizo
-                        isMuted -> "${strings.muteLabel} • ${formatDuration(elapsedSeconds)}"
-                        else -> "$iceLabel • ${formatDuration(elapsedSeconds)}"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (iceState == PeerConnection.IceConnectionState.CONNECTED ||
-                        iceState == PeerConnection.IceConnectionState.COMPLETED
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Color(0xFF34D399)
-                    } else {
-                        Color(0xFF94A3B8)
-                    },
-                )
-
-                if (conversation?.isGroup() == true) {
-                    Spacer(Modifier.height(14.dp))
-                    GroupMeshParticipantsGrid(
-                        call = call,
-                        conversation = conversation,
-                        connectedPeerUids = connectedMeshPeerUids,
-                        currentUserId = currentUserId,
-                    )
-                }
-
-                Spacer(Modifier.height(24.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(
-                            onClick = onToggleMute,
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(CircleShape)
-                                .background(if (isMuted) Color(0xFF38BDF8) else Color(0xFF1E293B)),
+                        Surface(
+                            color = Color(0xFF38BDF8).copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
                         ) {
-                            Icon(
-                                imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                contentDescription = if (isMuted) strings.unmuteLabel else strings.muteLabel,
-                                tint = if (isMuted) Color(0xFF0F172A) else Color.White,
+                            Text(
+                                text = strings.faizoVoiceHeader,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF7DD3FC),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(if (isMuted) strings.unmuteLabel else strings.muteLabel, style = MaterialTheme.typography.labelSmall)
+                        IconButton(
+                            onClick = onDismissMinimized,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f)),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = strings.minimizeCallDesc, tint = Color.White)
+                        }
                     }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(
-                            onClick = onEndCall,
+                    Spacer(Modifier.height(22.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(124.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .size(66.dp)
+                                .size((118 * animatedScale).dp)
                                 .clip(CircleShape)
-                                .background(ErrorRose),
+                                .background(Color(0xFF38BDF8).copy(alpha = if (isIceLive) 0.18f else 0.10f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF0EA5E9)))
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.CallEnd,
-                                contentDescription = strings.endLabel,
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(44.dp),
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(strings.endLabel, style = MaterialTheme.typography.labelSmall)
                     }
 
-                    val resolvedRoute = activeAudioRoute
-                    val routeActive = when (resolvedRoute) {
-                        AudioRouteOption.BLUETOOTH,
-                        AudioRouteOption.WIRED_HEADSET,
-                        AudioRouteOption.SPEAKER -> true
-                        AudioRouteOption.EARPIECE -> false
-                        null -> isSpeakerOn
-                    }
-                    val routeIcon = if (resolvedRoute != null) audioRouteIcon(resolvedRoute) else Icons.AutoMirrored.Rounded.VolumeUp
-                    val routeLabel = if (resolvedRoute != null) audioRouteLabel(resolvedRoute, strings) else strings.speakerLabel
-                    val usePicker = onOpenAudioRoutePicker != null && availableAudioRoutes.size > 2
+                    Spacer(Modifier.height(18.dp))
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(
-                            onClick = { if (usePicker) onOpenAudioRoutePicker?.invoke() else onToggleSpeaker() },
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(CircleShape)
-                                .background(if (routeActive) Color(0xFF38BDF8) else Color(0xFF1E293B))
-                                .testTag("call_audio_route_button"),
+                    Text(
+                        text = conversationTitle,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    Surface(
+                        color = if (isIceLive) SuccessEmerald.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = routeIcon,
-                                contentDescription = routeLabel,
-                                tint = if (routeActive) Color(0xFF0F172A) else Color.White,
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isIceLive) Color(0xFF34D399) else Color(0xFF38BDF8)),
+                            )
+                            Text(
+                                text = when {
+                                    call.isRinging() -> strings.callingViaFaizo
+                                    isMuted -> "${strings.muteLabel} • ${formatDuration(elapsedSeconds)}"
+                                    else -> "$iceLabel • ${formatDuration(elapsedSeconds)}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isIceLive) Color(0xFF6EE7B7) else Color(0xFFCBD5E1),
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(routeLabel, style = MaterialTheme.typography.labelSmall)
+                    }
+
+                    if (conversation?.isGroup() == true) {
+                        Spacer(Modifier.height(14.dp))
+                        GroupMeshParticipantsGrid(
+                            call = call,
+                            conversation = conversation,
+                            connectedPeerUids = connectedMeshPeerUids,
+                            currentUserId = currentUserId,
+                        )
+                    }
+
+                    Spacer(Modifier.height(28.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onToggleMute,
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isMuted) Color(0xFF38BDF8) else Color(0xFF1E293B)),
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                    contentDescription = if (isMuted) strings.unmuteLabel else strings.muteLabel,
+                                    tint = if (isMuted) Color(0xFF0F172A) else Color.White,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(if (isMuted) strings.unmuteLabel else strings.muteLabel, style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onEndCall,
+                                modifier = Modifier
+                                    .size(66.dp)
+                                    .clip(CircleShape)
+                                    .background(ErrorRose),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CallEnd,
+                                    contentDescription = strings.endLabel,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(strings.endLabel, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        }
+
+                        val resolvedRoute = activeAudioRoute
+                        val routeActive = when (resolvedRoute) {
+                            AudioRouteOption.BLUETOOTH,
+                            AudioRouteOption.WIRED_HEADSET,
+                            AudioRouteOption.SPEAKER -> true
+                            AudioRouteOption.EARPIECE -> false
+                            null -> isSpeakerOn
+                        }
+                        val routeIcon = if (resolvedRoute != null) audioRouteIcon(resolvedRoute) else Icons.AutoMirrored.Rounded.VolumeUp
+                        val routeLabel = if (resolvedRoute != null) audioRouteLabel(resolvedRoute, strings) else strings.speakerLabel
+                        val usePicker = onOpenAudioRoutePicker != null && availableAudioRoutes.size > 2
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = { if (usePicker) onOpenAudioRoutePicker?.invoke() else onToggleSpeaker() },
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .background(if (routeActive) Color(0xFF38BDF8) else Color(0xFF1E293B))
+                                    .testTag("call_audio_route_button"),
+                            ) {
+                                Icon(
+                                    imageVector = routeIcon,
+                                    contentDescription = routeLabel,
+                                    tint = if (routeActive) Color(0xFF0F172A) else Color.White,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(routeLabel, style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+private class WebRtcTextureView(
+    context: Context,
+    name: String,
+) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
+    private val eglRenderer = EglRenderer(name)
+    private var isInitialized = false
+    private var hasEglSurface = false
+    private var attachedTrack: VideoTrack? = null
+    private var currentMirror = false
+
+    init {
+        surfaceTextureListener = this
+        isOpaque = false
+    }
+
+    fun initRenderer(eglContext: EglBase.Context) {
+        if (isInitialized) return
+        runCatching {
+            eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+            isInitialized = true
+            eglRenderer.setMirror(currentMirror)
+            val currentTexture = surfaceTexture
+            if (isAvailable && currentTexture != null && !hasEglSurface) {
+                eglRenderer.createEglSurface(currentTexture)
+                hasEglSurface = true
+                updateAspectRatio(width, height)
+            }
+        }
+    }
+
+    fun setMirror(mirror: Boolean) {
+        currentMirror = mirror
+        if (isInitialized) {
+            eglRenderer.setMirror(mirror)
+        }
+    }
+
+    fun attachVideoTrack(track: VideoTrack?) {
+        val prev = attachedTrack
+        if (prev === track) {
+            if (track != null && isInitialized) {
+                // Keep existing sink attached
+                return
+            }
+            return
+        }
+        prev?.let { old -> runCatching { old.removeSink(this) } }
+        attachedTrack = track
+        if (track != null && isInitialized) {
+            runCatching { track.addSink(this) }
+        }
+    }
+
+    fun releaseRenderer() {
+        attachedTrack?.let { old -> runCatching { old.removeSink(this) } }
+        attachedTrack = null
+        surfaceTextureListener = null
+        if (isInitialized) {
+            if (hasEglSurface) {
+                val latch = CountDownLatch(1)
+                runCatching {
+                    eglRenderer.releaseEglSurface { latch.countDown() }
+                    latch.await(400L, TimeUnit.MILLISECONDS)
+                }
+                hasEglSurface = false
+            }
+            isInitialized = false
+            runCatching { eglRenderer.release() }
+        }
+    }
+
+    private fun updateAspectRatio(viewWidth: Int, viewHeight: Int) {
+        if (isInitialized && viewWidth > 0 && viewHeight > 0) {
+            eglRenderer.setLayoutAspectRatio(viewWidth.toFloat() / viewHeight.toFloat())
+        }
+    }
+
+    override fun onFrame(frame: VideoFrame) {
+        if (isInitialized && hasEglSurface) {
+            eglRenderer.onFrame(frame)
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (isInitialized && !hasEglSurface) {
+            runCatching {
+                eglRenderer.createEglSurface(surface)
+                hasEglSurface = true
+                updateAspectRatio(width, height)
+            }
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        updateAspectRatio(width, height)
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        if (isInitialized && hasEglSurface) {
+            val latch = CountDownLatch(1)
+            runCatching {
+                eglRenderer.releaseEglSurface { latch.countDown() }
+                latch.await(400L, TimeUnit.MILLISECONDS)
+            }
+            hasEglSurface = false
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+}
+
+@Composable
+fun WebRtcVideoView(
+    eglContext: EglBase.Context?,
+    videoTrack: VideoTrack?,
+    mirror: Boolean,
+    name: String,
+    modifier: Modifier = Modifier,
+) {
+    if (eglContext != null) {
+        key(eglContext, name) {
+            AndroidView(
+                factory = { ctx ->
+                    WebRtcTextureView(ctx, name).apply {
+                        initRenderer(eglContext)
+                        setMirror(mirror)
+                        attachVideoTrack(videoTrack)
+                    }
+                },
+                update = { view ->
+                    view.setMirror(mirror)
+                    view.attachVideoTrack(videoTrack)
+                },
+                onRelease = { view ->
+                    view.releaseRenderer()
+                },
+                modifier = modifier,
+            )
         }
     }
 }
@@ -625,71 +843,16 @@ fun VideoCallModalDialog(
     onDismissMinimized: () -> Unit,
     onEndCall: () -> Unit,
 ) {
-    val context = LocalContext.current
     val strings = rememberAppStrings()
     val isMuted = currentUserId in call.mutedUids
+    val isIceLive = iceState == PeerConnection.IceConnectionState.CONNECTED ||
+        iceState == PeerConnection.IceConnectionState.COMPLETED
     val iceLabel = when (iceState) {
         PeerConnection.IceConnectionState.CONNECTED,
         PeerConnection.IceConnectionState.COMPLETED -> strings.webrtcLiveVideo
         PeerConnection.IceConnectionState.DISCONNECTED -> strings.webrtcReconnecting
         PeerConnection.IceConnectionState.FAILED -> strings.connectionFailedNetwork
         else -> if (call.isRinging()) strings.ringingLabel else strings.webrtcConnecting
-    }
-
-    val remoteRenderer = remember(context, eglContext) {
-        if (eglContext == null) null
-        else runCatching {
-            SurfaceViewRenderer(context).apply {
-                init(eglContext, null)
-                setEnableHardwareScaler(true)
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            }
-        }.getOrNull()
-    }
-    DisposableEffect(remoteRenderer) {
-        onDispose {
-            runCatching { remoteRenderer?.release() }
-        }
-    }
-    DisposableEffect(remoteRenderer, remoteVideoTrack) {
-        if (remoteRenderer != null && remoteVideoTrack != null) {
-            runCatching { remoteVideoTrack.addSink(remoteRenderer) }
-        }
-        onDispose {
-            if (remoteRenderer != null && remoteVideoTrack != null) {
-                runCatching { remoteVideoTrack.removeSink(remoteRenderer) }
-            }
-        }
-    }
-
-    val localRenderer = remember(context, eglContext) {
-        if (eglContext == null) null
-        else runCatching {
-            SurfaceViewRenderer(context).apply {
-                init(eglContext, null)
-                setEnableHardwareScaler(true)
-                setZOrderMediaOverlay(true)
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            }
-        }.getOrNull()
-    }
-    DisposableEffect(localRenderer) {
-        onDispose {
-            runCatching { localRenderer?.release() }
-        }
-    }
-    DisposableEffect(localRenderer, localVideoTrack) {
-        if (localRenderer != null && localVideoTrack != null) {
-            runCatching { localVideoTrack.addSink(localRenderer) }
-        }
-        onDispose {
-            if (localRenderer != null && localVideoTrack != null) {
-                runCatching { localVideoTrack.removeSink(localRenderer) }
-            }
-        }
-    }
-    LaunchedEffect(localRenderer, isFrontCamera) {
-        localRenderer?.setMirror(isFrontCamera)
     }
 
     Dialog(
@@ -699,12 +862,23 @@ fun VideoCallModalDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF060B18))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF060B18),
+                            Color(0xFF0F172A),
+                            Color(0xFF172554),
+                        )
+                    )
+                )
                 .testTag("video_call_modal"),
         ) {
-            if (remoteRenderer != null && remoteVideoTrack != null) {
-                AndroidView(
-                    factory = { remoteRenderer },
+            if (eglContext != null && remoteVideoTrack != null) {
+                WebRtcVideoView(
+                    eglContext = eglContext,
+                    videoTrack = remoteVideoTrack,
+                    mirror = false,
+                    name = "FaizoRemoteVideo",
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -714,30 +888,55 @@ fun VideoCallModalDialog(
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    UserAvatar(
-                        name = conversationTitle,
-                        colorIndex = 2L,
-                        size = 96.dp,
-                    )
-                    Spacer(Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(114.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF38BDF8).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UserAvatar(
+                            name = conversationTitle,
+                            colorIndex = 2L,
+                            size = 94.dp,
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
                     Text(
                         text = conversationTitle,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (call.isRinging()) strings.callingViaFaizo else iceLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF94A3B8),
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = Color.White.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isIceLive) Color(0xFF34D399) else Color(0xFF38BDF8)),
+                            )
+                            Text(
+                                text = if (call.isRinging()) strings.callingViaFaizo else iceLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFE2E8F0),
+                            )
+                        }
+                    }
                 }
             }
 
-            // Top header bar
+            // Top frosted header bar
             Surface(
-                color = Color.Black.copy(alpha = 0.45f),
+                color = Color(0xFF060B18).copy(alpha = 0.52f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter),
@@ -751,12 +950,24 @@ fun VideoCallModalDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = strings.faizoVideoHeader,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF38BDF8),
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isIceLive) Color(0xFF34D399) else Color(0xFF38BDF8)),
+                            )
+                            Text(
+                                text = if (isIceLive) "${strings.faizoVideoHeader} • $iceLabel" else strings.faizoVideoHeader,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF7DD3FC),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = "$conversationTitle • ${if (call.isRinging()) strings.ringingLabel else formatDuration(elapsedSeconds)}",
                             style = MaterialTheme.typography.titleSmall,
@@ -768,7 +979,10 @@ fun VideoCallModalDialog(
                     }
                     IconButton(
                         onClick = onDismissMinimized,
-                        modifier = Modifier.minimumInteractiveComponentSize(),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f)),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -779,38 +993,64 @@ fun VideoCallModalDialog(
                 }
             }
 
-            // Picture-in-picture self camera preview (keep SurfaceViewRenderer mounted cleanly when camera toggles)
-            if (localRenderer != null && localVideoTrack != null) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    border = if (isCameraEnabled) BorderStroke(1.5.dp, Color.White.copy(alpha = 0.45f)) else null,
-                    shadowElevation = if (isCameraEnabled) 6.dp else 0.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 68.dp, end = 16.dp)
-                        .then(
-                            if (isCameraEnabled) Modifier.size(width = 104.dp, height = 148.dp)
-                            else Modifier.size(0.dp)
-                        )
-                        .testTag("local_video_pip"),
-                ) {
-                    AndroidView(
-                        factory = { localRenderer },
-                        update = { view ->
-                            val targetVis = if (isCameraEnabled) android.view.View.VISIBLE else android.view.View.GONE
-                            if (view.visibility != targetVis) {
-                                view.visibility = targetVis
-                            }
-                        },
+            // Picture-in-picture self camera preview rendered via TextureView inside Compose
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF0F172A),
+                border = BorderStroke(
+                    1.5.dp,
+                    if (isCameraEnabled) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f),
+                ),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 74.dp, end = 16.dp)
+                    .size(width = 108.dp, height = 152.dp)
+                    .testTag("local_video_pip"),
+            ) {
+                if (isCameraEnabled && eglContext != null && localVideoTrack != null) {
+                    WebRtcVideoView(
+                        eglContext = eglContext,
+                        videoTrack = localVideoTrack,
+                        mirror = isFrontCamera,
+                        name = "FaizoLocalVideo",
                         modifier = Modifier.fillMaxSize(),
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF1E293B)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideocamOff,
+                                contentDescription = strings.cameraOffLabel,
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Text(
+                                text = strings.cameraOffLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
 
-            // Bottom video call controls
+            // Bottom video call controls dock
             Surface(
-                color = Color(0xFF0F172A).copy(alpha = 0.88f),
+                color = Color(0xFF0B1221).copy(alpha = 0.90f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -864,7 +1104,7 @@ fun VideoCallModalDialog(
                         IconButton(
                             onClick = onEndCall,
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(58.dp)
                                 .clip(CircleShape)
                                 .background(ErrorRose),
                         ) {
@@ -895,7 +1135,7 @@ private fun VideoCallControlButton(
         IconButton(
             onClick = onClick,
             modifier = Modifier
-                .size(50.dp)
+                .size(52.dp)
                 .clip(CircleShape)
                 .background(if (active) Color(0xFF38BDF8) else Color(0xFF1E293B)),
         ) {
@@ -909,7 +1149,7 @@ private fun VideoCallControlButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
+            color = Color(0xFFE2E8F0),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

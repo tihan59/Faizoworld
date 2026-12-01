@@ -23,6 +23,9 @@ private const val ONGOING_CALL_NOTIFICATION_ID = 44010
 
 class FaizoCallForegroundService : Service() {
 
+    private var activeCallId: String? = null
+    private var connectedSinceMillis: Long = 0L
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -43,7 +46,7 @@ class FaizoCallForegroundService : Service() {
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
-            stopSelf()
+            stopForegroundAndSelf()
             return START_NOT_STICKY
         }
 
@@ -52,12 +55,26 @@ class FaizoCallForegroundService : Service() {
             Manifest.permission.CAMERA,
         ) == PackageManager.PERMISSION_GRANTED
 
+        if (callId != activeCallId) {
+            activeCallId = callId
+            connectedSinceMillis = 0L
+        }
+        if (isConnected && connectedSinceMillis == 0L) {
+            connectedSinceMillis = System.currentTimeMillis()
+        } else if (!isConnected) {
+            connectedSinceMillis = 0L
+        }
+
         FaizoNotificationHelper.ensureChannels(this)
 
         val openIntent = Intent(this, MainActivity::class.java).apply {
             this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (conversationId.isNotBlank()) {
                 putExtra(FaizoNotificationHelper.EXTRA_CONVERSATION_ID, conversationId)
+            }
+            if (callId.isNotBlank()) {
+                putExtra(FaizoNotificationHelper.EXTRA_CALL_ID, callId)
+                putExtra(FaizoNotificationHelper.EXTRA_CALL_ACTION, CallNotificationActionReceiver.ACTION_OPEN_CALL)
             }
         }
         val contentIntent = PendingIntent.getActivity(
@@ -92,30 +109,52 @@ class FaizoCallForegroundService : Service() {
         }
         val endLabel = if (isBangla) "কল কাটুন" else "End Call"
 
-        val notification = NotificationCompat.Builder(this, FaizoNotificationHelper.CHANNEL_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher_round)
+        val notification = NotificationCompat.Builder(this, FaizoNotificationHelper.CHANNEL_CALL_ONGOING)
+            .setSmallIcon(R.drawable.ic_notification_faizo)
             .setContentTitle(title)
             .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setShowWhen(isConnected)
+            .setUsesChronometer(isConnected)
+            .apply {
+                if (isConnected && connectedSinceMillis > 0L) {
+                    setWhen(connectedSinceMillis)
+                }
+            }
             .setContentIntent(contentIntent)
             .addAction(0, endLabel, endPendingIntent)
             .build()
 
-        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            if (isVideo && hasCamera) {
-                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            }
-            type
-        } else {
-            0
-        }
+        val fgsType = resolveForegroundServiceType(
+            sdkInt = Build.VERSION.SDK_INT,
+            isVideo = isVideo,
+            hasCameraPermission = hasCamera,
+        )
 
         try {
             ServiceCompat.startForeground(this, ONGOING_CALL_NOTIFICATION_ID, notification, fgsType)
+        } catch (se: SecurityException) {
+            val micOnlyType = resolveForegroundServiceType(
+                sdkInt = Build.VERSION.SDK_INT,
+                isVideo = false,
+                hasCameraPermission = false,
+            )
+            if (fgsType != micOnlyType) {
+                try {
+                    ServiceCompat.startForeground(this, ONGOING_CALL_NOTIFICATION_ID, notification, micOnlyType)
+                } catch (fallbackEx: Exception) {
+                    Log.w(CALL_FGS_TAG, "Unable to enter microphone foreground call service", fallbackEx)
+                    stopSelf()
+                }
+            } else {
+                Log.w(CALL_FGS_TAG, "Unable to enter foreground call service", se)
+                stopSelf()
+            }
         } catch (e: Exception) {
             Log.w(CALL_FGS_TAG, "Unable to enter foreground call service", e)
             stopSelf()
@@ -125,6 +164,8 @@ class FaizoCallForegroundService : Service() {
     }
 
     private fun stopForegroundAndSelf() {
+        activeCallId = null
+        connectedSinceMillis = 0L
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -133,6 +174,8 @@ class FaizoCallForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        activeCallId = null
+        connectedSinceMillis = 0L
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -149,6 +192,19 @@ class FaizoCallForegroundService : Service() {
         private const val EXTRA_IS_VIDEO = "extra_fgs_is_video"
         private const val EXTRA_IS_CONNECTED = "extra_fgs_is_connected"
         private const val EXTRA_IS_BANGLA = "extra_fgs_is_bangla"
+
+        internal fun resolveForegroundServiceType(
+            sdkInt: Int,
+            isVideo: Boolean,
+            hasCameraPermission: Boolean,
+        ): Int {
+            if (sdkInt < Build.VERSION_CODES.R) return 0
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (isVideo && hasCameraPermission) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            return type
+        }
 
         fun startOrUpdate(
             context: Context,

@@ -144,12 +144,14 @@ const val ROUTE_HOME = "home"
 const val ROUTE_CHATS = "chats"
 const val ROUTE_PROFILE = "profile"
 const val ROUTE_CHAT_DETAIL =
-    "chat/{conversationId}?highlightMessageId={highlightMessageId}&autoAcceptCallId={autoAcceptCallId}"
+    "chat/{conversationId}?highlightMessageId={highlightMessageId}&autoAcceptCallId={autoAcceptCallId}&openCallId={openCallId}&openCallSeq={openCallSeq}"
 
 private fun chatDetailRoute(
     conversationId: String,
     highlightMessageId: String? = null,
     autoAcceptCallId: String? = null,
+    openCallId: String? = null,
+    openCallSeq: Int = 0,
 ): String {
     val params = buildList {
         if (!highlightMessageId.isNullOrBlank()) {
@@ -157,6 +159,10 @@ private fun chatDetailRoute(
         }
         if (!autoAcceptCallId.isNullOrBlank()) {
             add("autoAcceptCallId=${Uri.encode(autoAcceptCallId)}")
+        }
+        if (!openCallId.isNullOrBlank()) {
+            add("openCallId=${Uri.encode(openCallId)}")
+            add("openCallSeq=$openCallSeq")
         }
     }
     return if (params.isEmpty()) {
@@ -208,6 +214,8 @@ fun FaizoWorldApp(
     auth: FirebaseAuth? = null,
     deepLinkConversationId: String? = null,
     deepLinkAutoAcceptCallId: String? = null,
+    deepLinkOpenCallId: String? = null,
+    deepLinkOpenCallSeq: Int = 0,
     skipSplash: Boolean = false,
     onDeepLinkConsumed: () -> Unit = {},
     onCallLockScreenStateChange: (Boolean) -> Unit = {},
@@ -338,6 +346,8 @@ fun FaizoWorldApp(
                             quietFocusEnabled = quietFocusEnabled,
                             deepLinkConversationId = deepLinkConversationId,
                             deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
+                            deepLinkOpenCallId = deepLinkOpenCallId,
+                            deepLinkOpenCallSeq = deepLinkOpenCallSeq,
                             onDeepLinkConsumed = onDeepLinkConsumed,
                             onCallLockScreenStateChange = onCallLockScreenStateChange,
                             onRequestUnlockForCall = onRequestUnlockForCall,
@@ -376,6 +386,8 @@ private fun AuthenticatedSessionHost(
     quietFocusEnabled: Boolean,
     deepLinkConversationId: String?,
     deepLinkAutoAcceptCallId: String?,
+    deepLinkOpenCallId: String?,
+    deepLinkOpenCallSeq: Int,
     onDeepLinkConsumed: () -> Unit,
     onCallLockScreenStateChange: (Boolean) -> Unit,
     onRequestUnlockForCall: () -> Unit,
@@ -393,9 +405,8 @@ private fun AuthenticatedSessionHost(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                 AuthProfileViewModel(
-                    repository = FaizoRepository(db),
+                    repository = FaizoRepository(app.applicationContext),
                     currentUserId = currentUserId,
                     initialDisplayName = initialDisplayName,
                     initialPhoneNumber = initialPhoneNumber,
@@ -557,6 +568,8 @@ private fun AuthenticatedSessionHost(
                     quietFocusEnabled = quietFocusEnabled,
                     deepLinkConversationId = deepLinkConversationId,
                     deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
+                    deepLinkOpenCallId = deepLinkOpenCallId,
+                    deepLinkOpenCallSeq = deepLinkOpenCallSeq,
                     onDeepLinkConsumed = onDeepLinkConsumed,
                     onCallLockScreenStateChange = onCallLockScreenStateChange,
                     onRequestUnlockForCall = onRequestUnlockForCall,
@@ -626,6 +639,8 @@ private fun MainShell(
     quietFocusEnabled: Boolean,
     deepLinkConversationId: String?,
     deepLinkAutoAcceptCallId: String?,
+    deepLinkOpenCallId: String?,
+    deepLinkOpenCallSeq: Int,
     onDeepLinkConsumed: () -> Unit,
     onCallLockScreenStateChange: (Boolean) -> Unit,
     onRequestUnlockForCall: () -> Unit,
@@ -665,8 +680,7 @@ private fun MainShell(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                ChatsViewModel(FaizoRepository(db), uid)
+                ChatsViewModel(FaizoRepository(app.applicationContext), uid)
             }
         },
     )
@@ -675,8 +689,7 @@ private fun MainShell(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                DiscoveryViewModel(FaizoRepository(db), uid)
+                DiscoveryViewModel(FaizoRepository(app.applicationContext), uid)
             }
         },
     )
@@ -807,13 +820,15 @@ private fun MainShell(
     }
 
     // Handle deep links from notifications
-    LaunchedEffect(deepLinkConversationId, deepLinkAutoAcceptCallId) {
+    LaunchedEffect(deepLinkConversationId, deepLinkAutoAcceptCallId, deepLinkOpenCallId, deepLinkOpenCallSeq) {
         val targetId = deepLinkConversationId
         if (!targetId.isNullOrBlank()) {
             navController.navigate(
                 chatDetailRoute(
                     conversationId = targetId,
                     autoAcceptCallId = deepLinkAutoAcceptCallId,
+                    openCallId = deepLinkOpenCallId,
+                    openCallSeq = deepLinkOpenCallSeq,
                 )
             ) {
                 launchSingleTop = true
@@ -1171,21 +1186,29 @@ private fun MainShell(
                                 nullable = true
                                 defaultValue = null
                             },
+                            navArgument("openCallId") {
+                                type = NavType.StringType
+                                nullable = true
+                                defaultValue = null
+                            },
+                            navArgument("openCallSeq") {
+                                type = NavType.IntType
+                                defaultValue = 0
+                            },
                         ),
                     ) { entry ->
                         val conversationId = entry.arguments?.getString("conversationId").orEmpty()
                         val highlightMessageId = entry.arguments?.getString("highlightMessageId")
                         val autoAcceptCallId = entry.arguments?.getString("autoAcceptCallId")
+                        val openCallId = entry.arguments?.getString("openCallId")
+                        val openCallSeq = entry.arguments?.getInt("openCallSeq") ?: 0
                         val detailVm: ChatDetailViewModel = viewModel(
                             key = "chat_detail_${uid}_$conversationId",
                             factory = viewModelFactory {
                                 initializer {
                                     val app = checkNotNull(this[APPLICATION_KEY])
-                                    val db = FirebaseFirestore.getInstance(
-                                        app.getString(R.string.firestore_database_id)
-                                    )
                                     ChatDetailViewModel(
-                                        repository = FaizoRepository(db),
+                                        repository = FaizoRepository(app.applicationContext),
                                         aiHelper = AiChatHelperRepository(),
                                         conversationId = conversationId,
                                         currentUserId = uid,
@@ -1201,6 +1224,8 @@ private fun MainShell(
                             quietFocusEnabled = quietFocusEnabled,
                             initialHighlightMessageId = highlightMessageId,
                             autoAcceptCallId = autoAcceptCallId,
+                            openCallId = openCallId,
+                            openCallSeq = openCallSeq,
                             onToggleQuietFocus = onToggleQuietFocus,
                             onSetUserBlocked = onSetUserBlocked,
                             onNavigateBack = { navController.popBackStack() },

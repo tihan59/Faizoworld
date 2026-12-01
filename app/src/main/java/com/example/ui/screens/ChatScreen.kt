@@ -136,6 +136,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.media.ChatImageCodec
 import com.example.data.media.DeviceMediaKind
@@ -210,6 +211,8 @@ fun ChatScreen(
     quietFocusEnabled: Boolean = false,
     initialHighlightMessageId: String? = null,
     autoAcceptCallId: String? = null,
+    openCallId: String? = null,
+    openCallSeq: Int = 0,
     onToggleQuietFocus: (Boolean) -> Unit = {},
     onSetUserBlocked: (targetUid: String, blocked: Boolean) -> Unit = { _, _ -> },
     onNavigateBack: () -> Unit,
@@ -223,11 +226,11 @@ fun ChatScreen(
     val visibleMessagesState by viewModel.visibleMessagesState.collectAsStateWithLifecycle()
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
     val hasMoreOlderMessages by viewModel.hasMoreOlderMessages.collectAsStateWithLifecycle()
-    val activeCall by viewModel.activeCallState.collectAsStateWithLifecycle()
-    val callIceState by viewModel.callIceState.collectAsStateWithLifecycle()
+    val activeCall by viewModel.activeCallState.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
+    val callIceState by viewModel.callIceState.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     val localVideoTrack by viewModel.localVideoTrack.collectAsStateWithLifecycle()
     val remoteVideoTrack by viewModel.remoteVideoTrack.collectAsStateWithLifecycle()
-    val isCameraEnabled by viewModel.isCameraEnabled.collectAsStateWithLifecycle()
+    val isCameraEnabled by viewModel.isCameraEnabled.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     val isFrontCamera by viewModel.isFrontCamera.collectAsStateWithLifecycle()
     val activeCallEglContext by viewModel.activeCallEglContext.collectAsStateWithLifecycle()
     val isStartingCall by viewModel.isStartingCall.collectAsStateWithLifecycle()
@@ -355,7 +358,7 @@ fun ChatScreen(
     var copiedNoticeVisible by remember { mutableStateOf(false) }
     var showCallModal by remember { mutableStateOf(false) }
     var minimizedCallId by remember { mutableStateOf<String?>(null) }
-    var isSpeakerOn by remember { mutableStateOf(true) }
+    var isSpeakerOn by remember(activeCall?.id) { mutableStateOf(defaultSpeakerForCall(activeCall?.isVideoCall() == true)) }
     var callElapsedSeconds by remember { mutableLongStateOf(0L) }
     var callMicLevel by remember { mutableFloatStateOf(0.1f) }
     var unreadBelowCount by remember { mutableIntStateOf(0) }
@@ -604,6 +607,16 @@ fun ChatScreen(
         }
     }
 
+    // Reopen minimized call modal when user taps the ongoing foreground call notification
+    LaunchedEffect(openCallId, openCallSeq, activeCall?.id) {
+        val targetCallId = openCallId ?: return@LaunchedEffect
+        val call = activeCall ?: return@LaunchedEffect
+        if (call.id == targetCallId) {
+            minimizedCallId = null
+            showCallModal = true
+        }
+    }
+
     // Auto-accept incoming call if opened via global call overlay Accept button
     LaunchedEffect(autoAcceptCallId, activeCall?.id, activeCall?.status) {
         val targetCallId = autoAcceptCallId ?: return@LaunchedEffect
@@ -613,12 +626,18 @@ fun ChatScreen(
             if (call.isVideoCall()) {
                 ensureCameraAndMicPermissions {
                     minimizedCallId = null
+                    val speakerDefault = defaultSpeakerForCall(isVideo = true)
+                    isSpeakerOn = speakerDefault
+                    callAudioController.startAudioSession(speakerOn = speakerDefault)
                     viewModel.acceptVoiceCall(context, call)
                     showCallModal = true
                 }
             } else {
                 ensureMicPermission {
                     minimizedCallId = null
+                    val speakerDefault = defaultSpeakerForCall(isVideo = false)
+                    isSpeakerOn = speakerDefault
+                    callAudioController.startAudioSession(speakerOn = speakerDefault)
                     viewModel.acceptVoiceCall(context, call)
                     showCallModal = true
                 }
@@ -657,10 +676,12 @@ fun ChatScreen(
         }
     }
 
-    // Caller-side repeating ringback tone while call is ringing
-    LaunchedEffect(activeCall?.id, activeCall?.status, activeCall?.callerId) {
+    // Caller-side repeating ringback tone while call is ringing (stop immediately as soon as connected/ICE live)
+    LaunchedEffect(activeCall?.id, activeCall?.status, activeCall?.callerId, callIceState) {
         val call = activeCall
-        if (call != null && call.isRinging() && call.callerId == currentUser.uid) {
+        val iceLive = callIceState == PeerConnection.IceConnectionState.CONNECTED ||
+            callIceState == PeerConnection.IceConnectionState.COMPLETED
+        if (call != null && call.isRinging() && call.callerId == currentUser.uid && !iceLive) {
             callAudioController.startRingbackTone()
         } else {
             callAudioController.stopRingbackTone()
@@ -691,7 +712,7 @@ fun ChatScreen(
                 (call.isRinging() && call.callerId == currentUser.uid)
             )
         if (call != null && inCallAsParticipant) {
-            callAudioController.startAudioSession(speakerOn = isSpeakerOn)
+            callAudioController.startAudioSession(speakerOn = defaultSpeakerForCall(call.isVideoCall()))
         }
         if (call != null && call.isConnected() && inCallAsParticipant) {
             val startTime = System.currentTimeMillis()
@@ -1034,6 +1055,9 @@ fun ChatScreen(
                                 onClick = {
                                     ensureCameraAndMicPermissions {
                                         minimizedCallId = null
+                                        val speakerDefault = defaultSpeakerForCall(isVideo = true)
+                                        isSpeakerOn = speakerDefault
+                                        callAudioController.startAudioSession(speakerOn = speakerDefault)
                                         viewModel.startVoiceCall(context, conversation, currentUser.name, isVideo = true)
                                         showCallModal = true
                                     }
@@ -1056,6 +1080,9 @@ fun ChatScreen(
                                 if (conversation != null) {
                                     ensureMicPermission {
                                         minimizedCallId = null
+                                        val speakerDefault = defaultSpeakerForCall(isVideo = false)
+                                        isSpeakerOn = speakerDefault
+                                        callAudioController.startAudioSession(speakerOn = speakerDefault)
                                         viewModel.startVoiceCall(context, conversation, currentUser.name, isVideo = false)
                                         showCallModal = true
                                     }
@@ -1350,12 +1377,18 @@ fun ChatScreen(
                             if (call.isVideoCall()) {
                                 ensureCameraAndMicPermissions {
                                     minimizedCallId = null
+                                    val speakerDefault = defaultSpeakerForCall(isVideo = true)
+                                    isSpeakerOn = speakerDefault
+                                    callAudioController.startAudioSession(speakerOn = speakerDefault)
                                     viewModel.acceptVoiceCall(context, call)
                                     showCallModal = true
                                 }
                             } else {
                                 ensureMicPermission {
                                     minimizedCallId = null
+                                    val speakerDefault = defaultSpeakerForCall(isVideo = false)
+                                    isSpeakerOn = speakerDefault
+                                    callAudioController.startAudioSession(speakerOn = speakerDefault)
                                     viewModel.acceptVoiceCall(context, call)
                                     showCallModal = true
                                 }
@@ -2101,6 +2134,8 @@ fun ChatScreen(
     }
 }
 
+internal fun defaultSpeakerForCall(isVideo: Boolean): Boolean = isVideo
+
 internal fun shouldKeepOrOpenCallModal(
     call: com.example.data.model.VoiceCallSession?,
     currentUserId: String,
@@ -2356,9 +2391,9 @@ private fun ChatComposerSection(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         IconButton(
                             onClick = onPickPhotoClick,
@@ -2468,7 +2503,7 @@ private fun ChatComposerSection(
                                 }
                             },
                             maxLines = 4,
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(26.dp),
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 imeAction = ImeAction.Send,
@@ -2477,10 +2512,10 @@ private fun ChatComposerSection(
                                 onSend = { sendCurrentMessage() },
                             ),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                                focusedBorderColor = moodPalette.accent,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
                             ),
                             modifier = Modifier
                                 .weight(1f)

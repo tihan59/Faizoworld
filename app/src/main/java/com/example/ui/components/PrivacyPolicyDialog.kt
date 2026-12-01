@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.rememberAppStrings
 
+internal const val PRIVACY_CONTACT_EMAIL = "zenthionixhelp@gmail.com"
+
 private data class PolicySection(
     val title: String,
     val body: String,
@@ -97,9 +99,9 @@ fun PrivacyPolicyDialog(
                 ) {
                     Text(
                         text = if (strings.isBangla) {
-                            "সহায়তা ও প্রাইভেসি যোগাযোগ: mdtihan59@gmail.com"
+                            "সহায়তা ও প্রাইভেসি যোগাযোগ: $PRIVACY_CONTACT_EMAIL"
                         } else {
-                            "Privacy & support contact: mdtihan59@gmail.com"
+                            "Privacy & support contact: $PRIVACY_CONTACT_EMAIL"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

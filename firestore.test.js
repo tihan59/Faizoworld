@@ -1452,4 +1452,3 @@ test("Direct chat get-before-create existence check succeeds while existing non-
     charlieDb.collection("conversations").doc(convId).collection("messages").doc("client_msg_1").get()
   );
 });
-
