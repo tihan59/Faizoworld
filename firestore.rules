@@ -75,7 +75,7 @@ service cloud.firestore {
              data.memberColorIndices is map && data.memberColorIndices.size() >= 2 && data.memberColorIndices.size() <= 25 &&
              (!('memberAvatarData' in data) || (data.memberAvatarData is map && data.memberAvatarData.size() <= 25)) &&
              data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
-             (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log'])) &&
+             (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll'])) &&
              data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
              data.unreadCounts is map && data.unreadCounts.size() <= 25 &&
              (!('lastReadAt' in data) || (data.lastReadAt is map && data.lastReadAt.size() <= 25)) &&
@@ -151,7 +151,7 @@ service cloud.firestore {
               data.memberUids[0] is string &&
               data.reactions is map && data.reactions.size() <= 25 &&
               (!('starredBy' in data) || (data.starredBy is map && data.starredBy.size() <= 25)) &&
-              (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log'])) &&
+              (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll'])) &&
               (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 550000)) &&
               (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 86400)) &&
               (!('fileName' in data) || (data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140)) &&
@@ -161,7 +161,10 @@ service cloud.firestore {
               (!('replyToSnippet' in data) || (data.replyToSnippet is string && data.replyToSnippet.size() <= 160)) &&
               (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() >= 1 && data.forwardedFromName.size() <= 50)) &&
               (!('editedAt' in data) || (data.editedAt is timestamp && data.editedAt <= request.time)) &&
-              (!('ttlSeconds' in data) || (data.ttlSeconds is int && data.ttlSeconds >= 10 && data.ttlSeconds <= 86400));
+              (!('ttlSeconds' in data) || (data.ttlSeconds is int && data.ttlSeconds >= 10 && data.ttlSeconds <= 86400)) &&
+              (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() >= 2 && data.pollOptions.size() <= 6 && data.pollOptions[0] is string && data.pollOptions[0].size() >= 1 && data.pollOptions[0].size() <= 80 && data.pollOptions[1] is string && data.pollOptions[1].size() >= 1 && data.pollOptions[1].size() <= 80)) &&
+              (data.get('messageType', 'text') != 'poll' || ('pollOptions' in data)) &&
+              (!('pollVotes' in data) || (data.pollVotes is map && data.pollVotes.size() <= 25));
     }
 
     function isValidCall(data) {
@@ -474,8 +477,10 @@ service cloud.firestore {
                            'mediaData', 'mediaDurationSec', 'fileName', 'fileSizeBytes',
                            'replyToMessageId', 'replyToSenderName',
                            'replyToSnippet', 'forwardedFromName', 'editedAt', 'ttlSeconds',
+                           'pollOptions', 'pollVotes',
                            'memberUids', 'reactions', 'createdAt'
                          ]) &&
+                         (!('pollVotes' in incoming()) || incoming().pollVotes.size() == 0) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids &&
@@ -507,7 +512,19 @@ service cloud.firestore {
                             incoming().reactions == existing().reactions &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['starredBy']) &&
                             incoming().starredBy.diff(existing().get('starredBy', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-                            (!(request.auth.uid in incoming().starredBy) || incoming().starredBy[request.auth.uid] is bool))
+                            (!(request.auth.uid in incoming().starredBy) || incoming().starredBy[request.auth.uid] is bool)) ||
+                           // Branch D: Group/direct poll voting scoped strictly to signed-in user's UID key
+                           (existing().get('messageType', 'text') == 'poll' &&
+                            existing().get('pollOptions', []).size() >= 2 &&
+                            incoming().text == existing().text &&
+                            incoming().reactions == existing().reactions &&
+                            incoming().get('pollOptions', []) == existing().get('pollOptions', []) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['pollVotes']) &&
+                            incoming().pollVotes.diff(existing().get('pollVotes', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+                            (!(request.auth.uid in incoming().pollVotes) ||
+                             (incoming().pollVotes[request.auth.uid] is int &&
+                              incoming().pollVotes[request.auth.uid] >= 0 &&
+                              incoming().pollVotes[request.auth.uid] < existing().pollOptions.size())))
                          );
 
         allow delete: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && existing().senderId == request.auth.uid;

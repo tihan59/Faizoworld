@@ -198,6 +198,11 @@
           "type": "string",
           "description": "Preview of the most recent message."
         },
+        "lastMessageType": {
+          "type": "string",
+          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log", "poll"],
+          "description": "Optional type of the most recent message."
+        },
         "lastMessageSenderId": {
           "type": "string",
           "description": "UID of the sender of the most recent message."
@@ -328,7 +333,7 @@
         },
         "messageType": {
           "type": "string",
-          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log"],
+          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log", "poll"],
           "description": "Optional message type (defaults to text)."
         },
         "mediaData": {
@@ -383,6 +388,14 @@
         "starredBy": {
           "type": "object",
           "description": "Optional map of participant UID to boolean indicating personally starred messages."
+        },
+        "pollOptions": {
+          "type": "array",
+          "description": "Optional list of 2 to 6 poll option labels when messageType is poll."
+        },
+        "pollVotes": {
+          "type": "object",
+          "description": "Optional map of participant UID to selected poll option index."
         },
         "createdAt": {
           "type": "string",

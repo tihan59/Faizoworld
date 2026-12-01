@@ -8,7 +8,12 @@ import com.example.data.firebase.resolveAppCheckStrategy
 import com.example.data.media.ChatFileMetadataReader
 import com.example.data.media.FaizoCallForegroundService
 import com.example.data.media.WebRtcMeshCallClient
+import com.example.data.nearby.MeshPacketDeduplicator
+import com.example.data.nearby.MeshPacketType
+import com.example.data.nearby.NearbyMeshPacket
 import com.example.data.notifications.CallNotificationActionReceiver
+import com.example.data.qr.QrConnectUtils
+import com.example.data.qr.QrFriendPayload
 import com.example.data.model.AppLanguage
 import com.example.data.model.AudioRouteOption
 import com.example.data.model.CallHistoryItem
@@ -911,5 +916,96 @@ class ExampleUnitTest {
             ),
         )
         assertEquals("com.example.action.OPEN_CALL", CallNotificationActionReceiver.ACTION_OPEN_CALL)
+    }
+
+    @Test
+    fun nearbyMeshPacket_roundTripRelayHopsAndDeduplicationWorkAccurately() {
+        val original = NearbyMeshPacket(
+            packetId = "pkt_1234567890",
+            type = MeshPacketType.SOS,
+            senderUid = "uid_tihan",
+            senderName = "Tihan | Ahmed",
+            text = "জরুরি সাহায্য দরকার — গেট ২",
+            batteryPercent = 42,
+            timestampMs = 1_700_002_000_000L,
+            hopCount = 0,
+            maxHops = 2,
+        )
+        val decoded = NearbyMeshPacket.decode(original.encode())
+        assertEquals(original, decoded)
+        assertEquals(MeshPacketType.SOS, decoded?.type)
+        assertEquals(42, decoded?.batteryPercent)
+        assertTrue(decoded?.canRelay() == true)
+
+        val hop1 = decoded?.nextHopPacket()
+        assertEquals(1, hop1?.hopCount)
+        val hop2 = hop1?.nextHopPacket()
+        assertEquals(2, hop2?.hopCount)
+        assertFalse(hop2?.canRelay() == true)
+        assertNull(hop2?.nextHopPacket())
+
+        assertNull(NearbyMeshPacket.decode("INVALID|DATA".toByteArray()))
+        assertNull(NearbyMeshPacket.decode(ByteArray(0)))
+
+        val dedup = MeshPacketDeduplicator(maxEntries = 3)
+        assertTrue(dedup.markIfNew("p1"))
+        assertFalse(dedup.markIfNew("p1"))
+        assertTrue(dedup.markIfNew("p2"))
+        assertTrue(dedup.markIfNew("p3"))
+        assertTrue(dedup.markIfNew("p4")) // evicts p1
+        assertTrue(dedup.markIfNew("p1"))
+    }
+
+    @Test
+    fun qrConnectUtils_buildsAndParsesValidUrisAndRejectsInvalidOnes() {
+        val userWithPhone = UserProfile(
+            uid = "user_alpha_1",
+            name = "তিহান আহমেদ",
+            phoneNumber = "01712345678",
+            email = "tihan@gmail.com",
+        )
+        val lookupId = QrConnectUtils.preferredLookupIdForUser(userWithPhone)
+        assertEquals("phone_8801712345678", lookupId)
+
+        val payload = QrConnectUtils.buildUserQrPayload(userWithPhone)!!
+        val uri = QrConnectUtils.buildConnectUri(payload)
+        assertTrue(uri.startsWith("faizoworld://connect?"))
+
+        val parsed = QrConnectUtils.parseConnectUri(uri)
+        assertEquals(payload, parsed)
+
+        val emailFallbackUser = UserProfile(
+            uid = "user_beta_2",
+            name = "Nusrat",
+            phoneNumber = "",
+            email = "nusrat@gmail.com",
+        )
+        val emailLookupId = QrConnectUtils.preferredLookupIdForUser(emailFallbackUser)
+        assertTrue(emailLookupId?.startsWith("email_") == true)
+
+        assertNull(QrConnectUtils.parseConnectUri("https://example.com/connect?uid=123"))
+        assertNull(QrConnectUtils.parseConnectUri("faizoworld://connect?uid=bad!id&lid=phone_88017"))
+        assertNull(QrConnectUtils.parseConnectUri(""))
+    }
+
+    @Test
+    fun pollChatMessage_calculatesCountsSelectionAndEditability() {
+        val poll = ChatMessage(
+            id = "poll_1",
+            senderId = "u1",
+            text = "কোথায় আড্ডা দেবো?",
+            messageType = MessageType.POLL.raw,
+            pollOptions = listOf("টিএসসি", "ধানমন্ডি লেক", "হাতিরঝিল"),
+            pollVotes = mapOf("u1" to 1L, "u2" to 1L, "u3" to 0L),
+        )
+        assertTrue(poll.isPoll())
+        assertFalse(poll.canEdit("u1"))
+        assertEquals(3, poll.totalPollVotes())
+        assertEquals(1, poll.optionVoteCount(0))
+        assertEquals(2, poll.optionVoteCount(1))
+        assertEquals(0, poll.optionVoteCount(2))
+        assertEquals(1, poll.selectedPollOption("u1"))
+        assertEquals(0, poll.selectedPollOption("u3"))
+        assertNull(poll.selectedPollOption("u_other"))
     }
 }

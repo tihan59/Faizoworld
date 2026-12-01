@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.HowToVote
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
@@ -158,6 +159,7 @@ import com.example.ui.components.AnimatedTypingDots
 import com.example.ui.components.AudioRoutePickerSheet
 import com.example.ui.components.BanglishAssistPanel
 import com.example.ui.components.ChatMoodPalette
+import com.example.ui.components.CreatePollDialog
 import com.example.ui.components.FileDocumentMessageContent
 import com.example.ui.components.ForwardConversationPickerSheet
 import com.example.ui.components.FullscreenPhotoDialog
@@ -168,7 +170,9 @@ import com.example.ui.components.MediaCaptionPreviewDialog
 import com.example.ui.components.MoodSelectorSheet
 import com.example.ui.components.OfflineConnectivityBanner
 import com.example.ui.components.PendingMediaUploadBubble
+import com.example.ui.components.PhotoDrawingEditorDialog
 import com.example.ui.components.PhotoMessageContent
+import com.example.ui.components.PollMessageContent
 import com.example.ui.components.PresenceStatusDot
 import com.example.ui.components.QuietFocusAndTempNoteBar
 import com.example.ui.components.ReportAbuseDialog
@@ -355,6 +359,8 @@ fun ChatScreen(
     var videoDialogMedia by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pdfViewerTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingMediaCaption by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
+    var drawingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var showCreatePollDialog by remember { mutableStateOf(false) }
     var copiedNoticeVisible by remember { mutableStateOf(false) }
     var showCallModal by remember { mutableStateOf(false) }
     var minimizedCallId by remember { mutableStateOf<String?>(null) }
@@ -1489,6 +1495,7 @@ fun ChatScreen(
                 onPickDocumentClick = {
                     documentPickerLauncher.launch(arrayOf("application/pdf", "*/*"))
                 },
+                onCreatePollClick = { showCreatePollDialog = true },
                 onSetUserBlocked = onSetUserBlocked,
             )
         },
@@ -1641,6 +1648,7 @@ fun ChatScreen(
 
                                     MessageBubbleRow(
                                         message = msg,
+                                        currentUserId = currentUser.uid,
                                         isMine = isMine,
                                         isSeen = isSeen,
                                         isStarred = msg.isStarredBy(currentUser.uid),
@@ -1677,6 +1685,9 @@ fun ChatScreen(
                                         },
                                         onSeekVoice = { fraction ->
                                             voicePlayer.seekToFraction(msg.id, fraction)
+                                        },
+                                        onVotePoll = { optionIdx ->
+                                            viewModel.voteOnPoll(msg, optionIdx)
                                         },
                                     )
                                 }
@@ -1790,9 +1801,36 @@ fun ChatScreen(
                         )
                     }
                 },
+                onEditPhoto = if (!isVideo) ({ drawingPhotoUri = mediaUri }) else null,
                 onDismiss = { pendingMediaCaption = null },
             )
         }
+    }
+
+    drawingPhotoUri?.let { editUri ->
+        PhotoDrawingEditorDialog(
+            sourceUri = editUri,
+            onSaveEditedUri = { editedUri ->
+                drawingPhotoUri = null
+                pendingMediaCaption = editedUri to false
+            },
+            onDismiss = { drawingPhotoUri = null },
+        )
+    }
+
+    if (showCreatePollDialog && conversation != null) {
+        CreatePollDialog(
+            onCreatePoll = { question, options ->
+                showCreatePollDialog = false
+                viewModel.sendPollMessage(
+                    conversation = conversation,
+                    senderName = currentUser.name,
+                    question = question,
+                    options = options,
+                )
+            },
+            onDismiss = { showCreatePollDialog = false },
+        )
     }
 
     if (showMediaGallerySheet) {
@@ -2173,6 +2211,7 @@ private fun ChatComposerSection(
     onTakeCameraPhotoClick: () -> Unit,
     onPickVideoClick: () -> Unit,
     onPickDocumentClick: () -> Unit,
+    onCreatePollClick: () -> Unit,
     onSetUserBlocked: (targetUid: String, blocked: Boolean) -> Unit,
 ) {
     val strings = rememberAppStrings()
@@ -2459,6 +2498,17 @@ private fun ChatComposerSection(
                                         onPickDocumentClick()
                                     },
                                     modifier = Modifier.testTag("attach_document_button"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.attachPollLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.HowToVote, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onCreatePollClick()
+                                    },
+                                    modifier = Modifier.testTag("attach_poll_button"),
                                 )
                             }
                         }
@@ -2790,6 +2840,7 @@ private fun MessageSheetActionRow(
 @Composable
 private fun MessageBubbleRow(
     message: ChatMessage,
+    currentUserId: String,
     isMine: Boolean,
     isSeen: Boolean = false,
     isStarred: Boolean = false,
@@ -2819,6 +2870,7 @@ private fun MessageBubbleRow(
     onOpenDocument: (String) -> Unit,
     onToggleVoicePlay: () -> Unit,
     onSeekVoice: (Float) -> Unit = {},
+    onVotePoll: (Int?) -> Unit = {},
 ) {
     val strings = rememberAppStrings()
     val haptic = LocalHapticFeedback.current
@@ -2886,7 +2938,8 @@ private fun MessageBubbleRow(
                             msgType != MessageType.IMAGE &&
                             msgType != MessageType.VIDEO &&
                             msgType != MessageType.FILE &&
-                            msgType != MessageType.CALL_LOG
+                            msgType != MessageType.CALL_LOG &&
+                            msgType != MessageType.POLL
                         ) {
                             onOpenActions()
                         }
@@ -2905,6 +2958,7 @@ private fun MessageBubbleRow(
                     Box(modifier = Modifier.background(sentBrush)) {
                         MessageBubbleInner(
                             message = message,
+                            currentUserId = currentUserId,
                             msgType = msgType,
                             isMine = true,
                             isSeen = isSeen,
@@ -2926,6 +2980,7 @@ private fun MessageBubbleRow(
                             onOpenDocument = onOpenDocument,
                             onToggleVoicePlay = onToggleVoicePlay,
                             onSeekVoice = onSeekVoice,
+                            onVotePoll = onVotePoll,
                         )
                     }
                 }
@@ -2943,6 +2998,7 @@ private fun MessageBubbleRow(
                 ) {
                     MessageBubbleInner(
                         message = message,
+                        currentUserId = currentUserId,
                         msgType = msgType,
                         isMine = false,
                         isSeen = false,
@@ -2964,6 +3020,7 @@ private fun MessageBubbleRow(
                         onOpenDocument = onOpenDocument,
                         onToggleVoicePlay = onToggleVoicePlay,
                         onSeekVoice = onSeekVoice,
+                        onVotePoll = onVotePoll,
                     )
                 }
             }
@@ -3021,6 +3078,7 @@ private fun MessageBubbleRow(
 @Composable
 private fun MessageBubbleInner(
     message: ChatMessage,
+    currentUserId: String,
     msgType: MessageType,
     isMine: Boolean,
     isSeen: Boolean,
@@ -3042,6 +3100,7 @@ private fun MessageBubbleInner(
     onOpenDocument: (String) -> Unit,
     onToggleVoicePlay: () -> Unit,
     onSeekVoice: (Float) -> Unit = {},
+    onVotePoll: (Int?) -> Unit = {},
 ) {
     val strings = rememberAppStrings()
     val textColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
@@ -3172,6 +3231,15 @@ private fun MessageBubbleInner(
                         color = if (isMissedOrDeclined && !isMine) ErrorRose else textColor,
                     )
                 }
+            }
+
+            msgType == MessageType.POLL && message.pollOptions.size >= 2 -> {
+                PollMessageContent(
+                    message = message,
+                    currentUserId = currentUserId,
+                    isMine = isMine,
+                    onVote = onVotePoll,
+                )
             }
 
             else -> {

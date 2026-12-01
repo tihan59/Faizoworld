@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
@@ -2943,6 +2944,7 @@ fun MediaCaptionPreviewDialog(
     uri: Uri,
     isVideo: Boolean,
     initialCaption: String,
+    onEditPhoto: (() -> Unit)? = null,
     onConfirm: (caption: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -3033,6 +3035,24 @@ fun MediaCaptionPreviewDialog(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
+                    }
+                    if (onEditPhoto != null) {
+                        OutlinedButton(
+                            onClick = onEditPhoto,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("edit_draw_photo_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.editDrawPhotoBtn)
+                        }
                     }
                 }
 

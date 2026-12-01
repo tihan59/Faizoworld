@@ -106,6 +106,9 @@ fun ProfileScreen(
     notificationsEnabled: Boolean = true,
     messageChannelAudible: Boolean = true,
     fullScreenIntentAllowed: Boolean = true,
+    appLockEnabled: Boolean = false,
+    screenshotProtectionEnabled: Boolean = false,
+    biometricStatusMessage: String? = null,
     isSavingProfile: Boolean,
     isDeletingAccount: Boolean = false,
     requiresRecentLoginForDelete: Boolean = false,
@@ -116,6 +119,9 @@ fun ProfileScreen(
     onRequestNotificationPermission: () -> Unit = {},
     onTestNotificationSound: () -> Unit = {},
     onRequestFullScreenIntentPermission: () -> Unit = {},
+    onToggleAppLock: (Boolean) -> Unit = {},
+    onToggleScreenshotProtection: (Boolean) -> Unit = {},
+    onDismissBiometricStatus: () -> Unit = {},
     onUpdateAvatar: (Uri) -> Unit = {},
     onRemoveAvatar: () -> Unit = {},
     onUnblockUser: (String) -> Unit = {},
@@ -684,6 +690,69 @@ fun ProfileScreen(
                                 onCheckedChange = onToggleOnlinePrivacy,
                                 enabled = !isSavingProfile,
                                 modifier = Modifier.testTag("online_privacy_switch"),
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = strings.biometricLockTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = strings.biometricLockDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = appLockEnabled,
+                                onCheckedChange = { enabled ->
+                                    onDismissBiometricStatus()
+                                    onToggleAppLock(enabled)
+                                },
+                                modifier = Modifier.testTag("app_lock_switch"),
+                            )
+                        }
+                        if (!biometricStatusMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = biometricStatusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = strings.screenshotProtectionTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = strings.screenshotProtectionDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = screenshotProtectionEnabled,
+                                onCheckedChange = onToggleScreenshotProtection,
+                                modifier = Modifier.testTag("screenshot_protection_switch"),
                             )
                         }
                     }

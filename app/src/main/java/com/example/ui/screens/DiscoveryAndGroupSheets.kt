@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sms
@@ -170,6 +172,8 @@ fun FindFriendsSheet(
     onStartChatWithFound: () -> Unit,
     onStartChatWithContact: (ContactEntry) -> Unit,
     onRemoveContact: (ContactEntry) -> Unit = {},
+    onOpenMyQr: () -> Unit = {},
+    onOpenScanQr: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -291,6 +295,37 @@ fun FindFriendsSheet(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(strings.pickPhoneContact)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onOpenMyQr,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("find_friends_my_qr_btn"),
+                ) {
+                    Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.myQrCodeBtn)
+                }
+                OutlinedButton(
+                    onClick = onOpenScanQr,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("find_friends_scan_qr_btn"),
+                ) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.scanQrCodeBtn)
+                }
             }
 
             if (pickerHint != null) {

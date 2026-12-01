@@ -5,24 +5,34 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.firebase.configureAppCheck
 import com.example.data.notifications.CallNotificationActionReceiver
 import com.example.data.notifications.FaizoNotificationHelper
 import com.example.ui.FaizoWorldApp
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private var pendingConversationId by mutableStateOf<String?>(null)
     private var pendingAutoAcceptCallId by mutableStateOf<String?>(null)
     private var pendingOpenCallId by mutableStateOf<String?>(null)
     private var pendingOpenCallSeq by mutableIntStateOf(0)
     private var skipSplashOnLaunch by mutableStateOf(false)
+    private var isAppUnlocked by mutableStateOf(false)
+    private var isCallLockScreenActive by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,19 +46,56 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
+            val themePrefs = remember(applicationContext) {
+                ThemePreferencesRepository(applicationContext)
+            }
+            val screenshotProtectionEnabled by themePrefs.screenshotProtectionEnabled
+                .collectAsStateWithLifecycle(initialValue = false)
+            val appLockEnabled by themePrefs.appLockEnabled
+                .collectAsStateWithLifecycle(initialValue = false)
+
+            LaunchedEffect(screenshotProtectionEnabled) {
+                if (screenshotProtectionEnabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            LaunchedEffect(appLockEnabled) {
+                if (!appLockEnabled) {
+                    isAppUnlocked = true
+                }
+            }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, appLockEnabled) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP && appLockEnabled && !isCallLockScreenActive) {
+                        isAppUnlocked = false
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
             FaizoWorldApp(
                 skipSplash = skipSplashOnLaunch,
                 deepLinkConversationId = pendingConversationId,
                 deepLinkAutoAcceptCallId = pendingAutoAcceptCallId,
                 deepLinkOpenCallId = pendingOpenCallId,
                 deepLinkOpenCallSeq = pendingOpenCallSeq,
+                isBiometricUnlocked = isAppUnlocked || !appLockEnabled || isCallLockScreenActive,
+                onBiometricUnlocked = { isAppUnlocked = true },
                 onDeepLinkConsumed = {
                     pendingConversationId = null
                     pendingAutoAcceptCallId = null
                     pendingOpenCallId = null
                 },
                 onCallLockScreenStateChange = { active ->
-                    updateLockScreenCallFlags(active || !pendingAutoAcceptCallId.isNullOrBlank())
+                    val resolvedActive = active || !pendingAutoAcceptCallId.isNullOrBlank()
+                    isCallLockScreenActive = resolvedActive
+                    updateLockScreenCallFlags(resolvedActive)
                 },
                 onRequestUnlockForCall = {
                     requestKeyguardUnlockIfNeeded()

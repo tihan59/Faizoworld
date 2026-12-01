@@ -426,6 +426,74 @@ interface AppStrings {
     val callsMatchSuffix: String
     val noMatchingCallsTitle: String
     val noMatchingCallsSubtitle: String
+
+    // Offline Nearby Walkie-Talkie, Multi-Hop Mesh & SOS Beacon
+    val nearbyMeshCardTitle: String
+    val nearbyMeshCardSubtitle: String
+    val freeOfflineBadge: String
+    val nearbyMeshScreenTitle: String
+    val nearbyStartMeshBtn: String
+    val nearbyStopMeshBtn: String
+    val nearbyPeersConnectedLabel: String
+    val nearbyPeersDiscoveredLabel: String
+    val nearbyHoldToTalk: String
+    val nearbySpeakingNow: String
+    val nearbyReceivingVoice: String
+    val nearbyMeshChatPlaceholder: String
+    val nearbySendPhotoAction: String
+    val nearbyNoPeersHint: String
+    val nearbyPermissionsTitle: String
+    val nearbyPermissionsBody: String
+    val nearbyGrantPermissionsBtn: String
+    val sosTriggerButton: String
+    val sosConfirmTitle: String
+    val sosConfirmBody: String
+    val sosNotePlaceholder: String
+    val sosSendNowAction: String
+    val sosTorchStrobeOn: String
+    val sosTorchStrobeOff: String
+    val sosAlertBannerTitle: String
+    val sosDismissAlert: String
+
+    // QR Instant Friend Connect
+    val qrConnectCardTitle: String
+    val qrConnectCardSubtitle: String
+    val myQrCodeBtn: String
+    val scanQrCodeBtn: String
+    val myQrTitle: String
+    val myQrSubtitle: String
+    val scanQrTitle: String
+    val scanQrHint: String
+    val qrInvalidNotice: String
+    val qrCameraPermissionBody: String
+    val grantCameraPermissionBtn: String
+
+    // Biometric Lock & Screenshot Protection
+    val biometricLockTitle: String
+    val biometricLockDesc: String
+    val biometricUnavailableNotice: String
+    val screenshotProtectionTitle: String
+    val screenshotProtectionDesc: String
+    val appLockedTitle: String
+    val appLockedSubtitle: String
+    val unlockAppButton: String
+
+    // Group Polls & Photo Drawing Editor
+    val attachPollLabel: String
+    val createPollTitle: String
+    val pollQuestionLabel: String
+    val pollOptionPrefix: String
+    val addPollOptionAction: String
+    val pollSendAction: String
+    val pollVotesSingular: String
+    val pollVotesPlural: String
+    val pollTapToVoteHint: String
+    val editDrawPhotoBtn: String
+    val drawPhotoTitle: String
+    val drawUndoAction: String
+    val drawClearAction: String
+    val drawDoneAction: String
+    val drawAddTextPlaceholder: String
 }
 
 private object EnglishAppStrings : AppStrings {
@@ -829,6 +897,70 @@ private object EnglishAppStrings : AppStrings {
     override val callsMatchSuffix = "calls"
     override val noMatchingCallsTitle = "No matching calls"
     override val noMatchingCallsSubtitle = "Try another name, 'video', 'voice', or 'missed', or clear search."
+
+    override val nearbyMeshCardTitle = "Offline Walkie-Talkie & Mesh"
+    override val nearbyMeshCardSubtitle = "Free chat, voice push-to-talk, photos, and SOS beacons nearby without Wi-Fi or mobile data."
+    override val freeOfflineBadge = "Free Offline"
+    override val nearbyMeshScreenTitle = "Offline Walkie-Talkie & Mesh"
+    override val nearbyStartMeshBtn = "Start Mesh & Discover"
+    override val nearbyStopMeshBtn = "Disconnect Mesh"
+    override val nearbyPeersConnectedLabel = "Connected"
+    override val nearbyPeersDiscoveredLabel = "Nearby Found"
+    override val nearbyHoldToTalk = "Hold to Talk (Walkie-Talkie)"
+    override val nearbySpeakingNow = "Transmitting Live Audio..."
+    override val nearbyReceivingVoice = "Receiving Walkie-Talkie Audio"
+    override val nearbyMeshChatPlaceholder = "Offline mesh message (relays up to 5 hops)..."
+    override val nearbySendPhotoAction = "Send Photo"
+    override val nearbyNoPeersHint = "Tap 'Start Mesh & Discover' on two nearby devices with Bluetooth & Wi-Fi turned on—no internet or SIM data needed."
+    override val nearbyPermissionsTitle = "Bluetooth, Nearby & Mic Needed"
+    override val nearbyPermissionsBody = "Allow Bluetooth/Nearby and Microphone permissions so nearby devices can connect and exchange offline audio and messages."
+    override val nearbyGrantPermissionsBtn = "Allow Permissions"
+    override val sosTriggerButton = "SOS Beacon"
+    override val sosConfirmTitle = "Broadcast Offline SOS Alert?"
+    override val sosConfirmBody = "Sends a high-priority SOS alert with your battery level to all nearby mesh devices (relays up to 5 hops)."
+    override val sosNotePlaceholder = "Optional emergency note (e.g. Need help near Gate 2)..."
+    override val sosSendNowAction = "Broadcast SOS"
+    override val sosTorchStrobeOn = "Stop Strobe"
+    override val sosTorchStrobeOff = "Flash Strobe"
+    override val sosAlertBannerTitle = "SOS EMERGENCY ALERT"
+    override val sosDismissAlert = "Dismiss"
+
+    override val qrConnectCardTitle = "QR Instant Connect"
+    override val qrConnectCardSubtitle = "Show your FaizoWorld QR code or scan a friend's QR to start chatting instantly."
+    override val myQrCodeBtn = "My QR"
+    override val scanQrCodeBtn = "Scan QR"
+    override val myQrTitle = "My FaizoWorld QR"
+    override val myQrSubtitle = "Let friends scan this code to find and message you right away."
+    override val scanQrTitle = "Scan Friend's QR Code"
+    override val scanQrHint = "Point your camera at another FaizoWorld QR code"
+    override val qrInvalidNotice = "Not a valid FaizoWorld QR code."
+    override val qrCameraPermissionBody = "Camera permission is required to scan a friend's QR code."
+    override val grantCameraPermissionBtn = "Allow Camera"
+
+    override val biometricLockTitle = "Biometric App Lock"
+    override val biometricLockDesc = "Require fingerprint, face unlock, or device PIN when opening FaizoWorld"
+    override val biometricUnavailableNotice = "Set up a screen lock, fingerprint, or face unlock in Android settings first."
+    override val screenshotProtectionTitle = "Block Screenshots & Recording"
+    override val screenshotProtectionDesc = "Prevent screenshots and screen recording inside FaizoWorld"
+    override val appLockedTitle = "FaizoWorld is Locked"
+    override val appLockedSubtitle = "Verify with fingerprint, face, or device PIN to view your chats."
+    override val unlockAppButton = "Unlock FaizoWorld"
+
+    override val attachPollLabel = "Create Poll"
+    override val createPollTitle = "Create Group Poll"
+    override val pollQuestionLabel = "Ask a question..."
+    override val pollOptionPrefix = "Option"
+    override val addPollOptionAction = "Add Option"
+    override val pollSendAction = "Post Poll"
+    override val pollVotesSingular = "vote"
+    override val pollVotesPlural = "votes"
+    override val pollTapToVoteHint = "Tap an option to vote"
+    override val editDrawPhotoBtn = "Draw / Edit"
+    override val drawPhotoTitle = "Draw on Photo"
+    override val drawUndoAction = "Undo"
+    override val drawClearAction = "Clear"
+    override val drawDoneAction = "Apply"
+    override val drawAddTextPlaceholder = "Optional label on photo..."
 }
 
 private object BanglaAppStrings : AppStrings {
@@ -1232,4 +1364,68 @@ private object BanglaAppStrings : AppStrings {
     override val callsMatchSuffix = "টি কল"
     override val noMatchingCallsTitle = "মিলে যাওয়া কোনো কল নেই"
     override val noMatchingCallsSubtitle = "অন্য নাম বা 'ভিডিও', 'ভয়েস' বা 'মিসড' দিয়ে খুঁজুন অথবা সার্চ মুছুন।"
+
+    override val nearbyMeshCardTitle = "অফলাইন ওয়াকিটকি ও ম্যাশ"
+    override val nearbyMeshCardSubtitle = "Wi-Fi বা MB ছাড়াই আশেপাশের ফোনে ফ্রি চ্যাট, ওয়াকিটকি ভয়েস, ছবি ও SOS এলার্ট পাঠান।"
+    override val freeOfflineBadge = "ফ্রি অফলাইন"
+    override val nearbyMeshScreenTitle = "অফলাইন ওয়াকিটকি ও ম্যাশ"
+    override val nearbyStartMeshBtn = "ম্যাশ ও সার্চ চালু করুন"
+    override val nearbyStopMeshBtn = "ম্যাশ বন্ধ করুন"
+    override val nearbyPeersConnectedLabel = "যুক্ত ডিভাইস"
+    override val nearbyPeersDiscoveredLabel = "কাছে পাওয়া গেছে"
+    override val nearbyHoldToTalk = "চাপ দিয়ে ধরে কথা বলুন (ওয়াকিটকি)"
+    override val nearbySpeakingNow = "লাইভ অডিও পাঠানো হচ্ছে..."
+    override val nearbyReceivingVoice = "ওয়াকিটকি অডিও আসছে"
+    override val nearbyMeshChatPlaceholder = "অফলাইন ম্যাশ মেসেজ (৫ হপ পর্যন্ত রিলে হবে)..."
+    override val nearbySendPhotoAction = "ছবি পাঠান"
+    override val nearbyNoPeersHint = "ইন্টারনেট বা সিমের MB ছাড়াই দুইটি ফোনে Bluetooth ও Wi-Fi অন করে 'ম্যাশ ও সার্চ চালু করুন' চাপুন।"
+    override val nearbyPermissionsTitle = "Bluetooth, Nearby ও মাইক অনুমতি প্রয়োজন"
+    override val nearbyPermissionsBody = "অফলাইনে আশেপাশের ফোনের সাথে অডিও ও মেসেজ আদান-প্রদানের জন্য Bluetooth/Nearby ও মাইক্রোফোন অনুমতি দিন।"
+    override val nearbyGrantPermissionsBtn = "অনুমতি দিন"
+    override val sosTriggerButton = "SOS বিপদ সংকেত"
+    override val sosConfirmTitle = "অফলাইন SOS অ্যালার্ট পাঠাবেন?"
+    override val sosConfirmBody = "আপনার ব্যাটারি লেভেলসহ একটি জরুরি SOS অ্যালার্ট আশেপাশের সব ম্যাশ ফোনে পৌঁছে যাবে (৫ হপ পর্যন্ত)।"
+    override val sosNotePlaceholder = "জরুরি বার্তা (যেমন: ২নং গেটের কাছে সাহায্য প্রয়োজন)..."
+    override val sosSendNowAction = "SOS পাঠান"
+    override val sosTorchStrobeOn = "ফ্ল্যাশ বন্ধ করুন"
+    override val sosTorchStrobeOff = "ফ্ল্যাশ সিগন্যাল"
+    override val sosAlertBannerTitle = "জরুরি SOS বিপদ সংকেত"
+    override val sosDismissAlert = "বন্ধ করুন"
+
+    override val qrConnectCardTitle = "QR দিয়ে দ্রুত যুক্ত হোন"
+    override val qrConnectCardSubtitle = "আপনার FaizoWorld QR কোড দেখান অথবা বন্ধুর QR স্ক্যান করে সাথে সাথে চ্যাট শুরু করুন।"
+    override val myQrCodeBtn = "আমার QR"
+    override val scanQrCodeBtn = "QR স্ক্যান"
+    override val myQrTitle = "আমার FaizoWorld QR"
+    override val myQrSubtitle = "বন্ধুকে এই কোডটি স্ক্যান করতে বললে সাথে সাথেই আপনার সাথে চ্যাট শুরু করতে পারবে।"
+    override val scanQrTitle = "বন্ধুর QR কোড স্ক্যান করুন"
+    override val scanQrHint = "ক্যামেরাটি বন্ধুর FaizoWorld QR কোডের দিকে ধরুন"
+    override val qrInvalidNotice = "এটি বৈধ FaizoWorld QR কোড নয়।"
+    override val qrCameraPermissionBody = "বন্ধুর QR কোড স্ক্যান করতে ক্যামেরার অনুমতি প্রয়োজন।"
+    override val grantCameraPermissionBtn = "ক্যামেরা অনুমতি দিন"
+
+    override val biometricLockTitle = "বায়োমেট্রিক অ্যাপ লক"
+    override val biometricLockDesc = "অ্যাপ খোলার সময় ফিঙ্গারপ্রিন্ট, ফেস লক বা ফোনের PIN চাইবে"
+    override val biometricUnavailableNotice = "আগে ফোনের সেটিংস থেকে ফিঙ্গারপ্রিন্ট, ফেস লক বা স্ক্রিন লক সেট করুন।"
+    override val screenshotProtectionTitle = "স্ক্রিনশট ও রেকর্ডিং সুরক্ষা"
+    override val screenshotProtectionDesc = "FaizoWorld-এর ভেতরে স্ক্রিনশট বা স্ক্রিন রেকর্ড বন্ধ রাখবে"
+    override val appLockedTitle = "FaizoWorld লক করা আছে"
+    override val appLockedSubtitle = "আপনার চ্যাট দেখতে ফিঙ্গারপ্রিন্ট, ফেস লক বা ফোনের PIN দিয়ে আনলক করুন।"
+    override val unlockAppButton = "আনলক করুন"
+
+    override val attachPollLabel = "পোল / ভোট তৈরি করুন"
+    override val createPollTitle = "গ্রুপ পোল তৈরি করুন"
+    override val pollQuestionLabel = "প্রশ্ন লিখুন..."
+    override val pollOptionPrefix = "বিকল্প"
+    override val addPollOptionAction = "আরও বিকল্প যোগ করুন"
+    override val pollSendAction = "পোল পাঠান"
+    override val pollVotesSingular = "ভোট"
+    override val pollVotesPlural = "ভোট"
+    override val pollTapToVoteHint = "ভোট দিতে যেকোনো একটিতে ট্যাপ করুন"
+    override val editDrawPhotoBtn = "আঁকুন / এডিট"
+    override val drawPhotoTitle = "ছবির ওপর আঁকুন"
+    override val drawUndoAction = "আনডু"
+    override val drawClearAction = "মুছুন"
+    override val drawDoneAction = "সেভ করুন"
+    override val drawAddTextPlaceholder = "ছবির ওপর ছোট লেখা (ঐচ্ছিক)..."
 }

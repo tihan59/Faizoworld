@@ -20,13 +20,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PersonSearch
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +62,9 @@ fun HomeScreen(
     onOpenFindFriends: () -> Unit,
     onOpenInviteOthers: () -> Unit,
     onOpenChatsTab: () -> Unit,
+    onOpenNearbyWalkie: () -> Unit = {},
+    onOpenMyQr: () -> Unit = {},
+    onOpenScanQr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = rememberAppStrings()
@@ -180,6 +188,109 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.padding(top = 4.dp),
                 )
+            }
+
+            item {
+                FeatureActionCard(
+                    icon = Icons.Rounded.CellTower,
+                    title = strings.nearbyMeshCardTitle,
+                    subtitle = strings.nearbyMeshCardSubtitle,
+                    badgeText = strings.freeOfflineBadge,
+                    badgeColor = SuccessEmerald,
+                    accentColor = Color(0xFF0EA5E9),
+                    testTag = "feature_nearby_mesh_card",
+                    onClick = onOpenNearbyWalkie,
+                )
+            }
+
+            item {
+                SoftElevatedCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("feature_qr_connect_card"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.20f),
+                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
+                                            )
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCode2,
+                                    contentDescription = strings.qrConnectCardTitle,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.qrConnectCardTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = strings.qrConnectCardSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenMyQr,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("home_my_qr_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCode2,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.myQrCodeBtn)
+                            }
+                            Button(
+                                onClick = onOpenScanQr,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("home_scan_qr_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.scanQrCodeBtn)
+                            }
+                        }
+                    }
+                }
             }
 
             item {

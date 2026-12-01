@@ -2,11 +2,13 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firebase.PhoneAndLookupUtils
 import com.example.data.firebase.friendlyFirestoreMessage
 import com.example.data.model.ContactEntry
 import com.example.data.model.UiState
 import com.example.data.model.UserLookup
 import com.example.data.model.UserProfile
+import com.example.data.qr.QrFriendPayload
 import com.example.data.repository.FaizoRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -92,6 +94,25 @@ class DiscoveryViewModel(
                     err.localizedMessage ?: "Lookup failed. Please check the number or email."
                 )
             }
+        }
+    }
+
+    fun lookupFromQrPayload(payload: QrFriendPayload) {
+        if (payload.uid == currentUserId) {
+            _lookupState.value = FriendLookupState.Error("That is your own FaizoWorld account.")
+            return
+        }
+        viewModelScope.launch {
+            _lookupState.value = FriendLookupState.Searching
+            val result = repository.findUserByLookupId(payload.lookupId)
+            val resolved = result.getOrNull() ?: UserLookup(
+                uid = payload.uid,
+                name = payload.name,
+                phoneHint = payload.phoneHint,
+                avatarColorIndex = PhoneAndLookupUtils.avatarIndexForUid(payload.uid),
+            )
+            repository.saveContact(resolved)
+            _lookupState.value = FriendLookupState.Found(resolved)
         }
     }
 

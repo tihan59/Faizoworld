@@ -1452,3 +1452,114 @@ test("Direct chat get-before-create existence check succeeds while existing non-
     charlieDb.collection("conversations").doc(convId).collection("messages").doc("client_msg_1").get()
   );
 });
+
+test("Poll messages enforce valid options, empty initial votes, per-UID vote scoping, and range bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 4000);
+  const convId = "conv_poll_group";
+
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).set({
+      type: "group",
+      title: "Weekend Poll",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberColorIndices: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+      lastMessageText: "Poll started",
+      lastMessageType: "poll",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: now,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+      createdBy: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reject poll with fewer than 2 options
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("poll_bad_1").set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Only one option?",
+      messageType: "poll",
+      pollOptions: ["Yes"],
+      pollVotes: {},
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  // Reject poll pre-stuffing another user's vote on create
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("poll_bad_votes").set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Pre-stuffed poll",
+      messageType: "poll",
+      pollOptions: ["Tea", "Coffee"],
+      pollVotes: { [BOB_UID]: 0 },
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  // Create valid poll
+  const pollRef = aliceDb.collection("conversations").doc(convId).collection("messages").doc("poll_valid_1");
+  await assertSucceeds(
+    pollRef.set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Where should we meet?",
+      messageType: "poll",
+      pollOptions: ["Dhanmondi", "Gulshan", "Uttara"],
+      pollVotes: {},
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  // Alice and Bob can each vote for their own UID within option index bounds
+  await assertSucceeds(pollRef.update({ [`pollVotes.${ALICE_UID}`]: 0 }));
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("poll_valid_1")
+      .update({ [`pollVotes.${BOB_UID}`]: 2 })
+  );
+
+  // Bob can change his vote or remove his vote without touching Alice's vote
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("poll_valid_1")
+      .update({ [`pollVotes.${BOB_UID}`]: 1 })
+  );
+
+  // Reject out-of-range option index
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("poll_valid_1")
+      .update({ [`pollVotes.${BOB_UID}`]: 5 })
+  );
+
+  // Reject modifying another user's vote or editing poll text/options
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("poll_valid_1")
+      .update({ [`pollVotes.${ALICE_UID}`]: 2 })
+  );
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("poll_valid_1")
+      .update({ text: "Tampered question", editedAt: new Date(Date.now() - 500) })
+  );
+
+  // Reject non-member Charlie voting
+  await assertFails(
+    charlieDb.collection("conversations").doc(convId).collection("messages").doc("poll_valid_1")
+      .update({ [`pollVotes.${CHARLIE_UID}`]: 0 })
+  );
+});
+

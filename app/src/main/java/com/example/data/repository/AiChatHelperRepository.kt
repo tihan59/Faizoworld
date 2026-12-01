@@ -214,6 +214,7 @@ class AiChatHelperRepository {
                     MessageType.FILE -> "[File${msg.fileName?.let { ": $it" } ?: ""}] "
                     MessageType.CALL_LOG -> "[Voice call] "
                     MessageType.TEMP_NOTE -> "[Temporary note] "
+                    MessageType.POLL -> "[Poll] "
                     MessageType.TEXT -> ""
                 }
                 val replyNote = if (msg.hasReplyAnchor()) " (replying to \"${msg.replyToSnippet?.take(50)}\")" else ""

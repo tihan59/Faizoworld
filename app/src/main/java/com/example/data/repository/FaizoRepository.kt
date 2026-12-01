@@ -576,6 +576,31 @@ class FaizoRepository(
         }
     }
 
+    suspend fun findUserByLookupId(lookupId: String): Result<UserLookup?> {
+        var docPath = "userLookups"
+        return try {
+            requireUserId()
+            val cleanId = lookupId.trim()
+            require(cleanId.length in 3..128 && cleanId.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) {
+                "Invalid QR user identifier."
+            }
+            val ref = db.collection("userLookups").document(cleanId)
+            docPath = ref.path
+            val snap = ref.get().await()
+            val lookup = if (snap.exists()) {
+                snap.toObject(UserLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else {
+                null
+            }
+            Result.success(lookup)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
     fun observeContacts(userId: String): Flow<List<ContactEntry>> = flow {
         require(userId.isNotBlank()) { "User ID must not be blank." }
         val path = "users/$userId/contacts"
@@ -1032,6 +1057,7 @@ class FaizoRepository(
                 MessageType.FILE -> "📎 ${cleanFileName?.take(60) ?: trimmed}"
                 MessageType.TEMP_NOTE -> "⏳ Quiet note"
                 MessageType.CALL_LOG -> "📞 $trimmed"
+                MessageType.POLL -> "📊 $trimmed"
                 MessageType.TEXT -> trimmed
             }.take(500)
 
@@ -1486,6 +1512,95 @@ class FaizoRepository(
                 .collection("messages")
                 .document(messageId)
                 .update(mapOf("reactions.$uid" to value))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendPollMessage(
+        conversation: Conversation,
+        senderName: String,
+        question: String,
+        options: List<String>,
+    ): Result<Unit> {
+        var docPath = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanQuestion = question.trim().take(200)
+            require(cleanQuestion.isNotBlank()) { "Poll question cannot be blank." }
+            val cleanOptions = options.map { it.trim().take(80) }.filter { it.isNotBlank() }.take(6)
+            require(cleanOptions.size in 2..6) { "Polls must have between 2 and 6 options." }
+
+            val convRef = db.collection("conversations").document(conversation.id)
+            val msgRef = convRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val nextUnread = conversation.memberUids.associateWith { memberUid ->
+                if (memberUid == uid) 0L
+                else ((conversation.unreadCounts[memberUid] as? Number)?.toLong() ?: 0L) + 1L
+            }
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+
+            val msgPayload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "senderName" to safeSenderName,
+                "text" to cleanQuestion,
+                "messageType" to MessageType.POLL.raw,
+                "pollOptions" to cleanOptions,
+                "pollVotes" to emptyMap<String, Long>(),
+                "memberUids" to conversation.memberUids,
+                "reactions" to emptyMap<String, String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            val convUpdatePayload = buildMap<String, Any> {
+                put("lastMessageText", "📊 $cleanQuestion".take(500))
+                put("lastMessageType", MessageType.POLL.raw)
+                put("lastMessageSenderId", uid)
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("unreadCounts", nextUnread)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (conversation.typingUpdatedAt.containsKey(uid)) {
+                    put("typingUpdatedAt.$uid", FieldValue.delete())
+                }
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, msgPayload)
+            batch.update(convRef, convUpdatePayload)
+            withTimeout(10_000L) { batch.commit().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voteOnPoll(
+        conversationId: String,
+        message: ChatMessage,
+        optionIndex: Int?,
+    ): Result<Unit> {
+        val docPath = "conversations/$conversationId/messages/${message.id}"
+        return try {
+            val uid = requireUserId()
+            require(message.isPoll()) { "Message is not an active poll." }
+            if (optionIndex != null) {
+                require(optionIndex in message.pollOptions.indices) { "Invalid poll option selected." }
+            }
+            val value: Any = optionIndex?.toLong() ?: FieldValue.delete()
+            db.collection("conversations")
+                .document(conversationId)
+                .collection("messages")
+                .document(message.id)
+                .update(mapOf("pollVotes.$uid" to value))
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -2589,6 +2704,7 @@ class FaizoRepository(
                 MessageType.FILE -> "📎 ${message.fileName?.take(60) ?: trimmed}"
                 MessageType.TEMP_NOTE -> "⏳ Quiet note"
                 MessageType.CALL_LOG -> "📞 $trimmed"
+                MessageType.POLL -> "📊 $trimmed"
                 MessageType.TEXT -> trimmed
             }.take(500).ifBlank { "Message" }
         }

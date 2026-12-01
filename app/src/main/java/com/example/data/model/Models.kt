@@ -112,7 +112,8 @@ enum class MessageType(val raw: String) {
     VIDEO("video"),
     FILE("file"),
     TEMP_NOTE("temp_note"),
-    CALL_LOG("call_log");
+    CALL_LOG("call_log"),
+    POLL("poll");
 
     companion object {
         fun fromRaw(raw: String?): MessageType =
@@ -296,6 +297,8 @@ data class ChatMessage(
     val memberUids: List<String> = emptyList(),
     val reactions: Map<String, String> = emptyMap(),
     val starredBy: Map<String, Boolean> = emptyMap(),
+    val pollOptions: List<String> = emptyList(),
+    val pollVotes: Map<String, Long> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
     fun resolvedType(): MessageType = MessageType.fromRaw(messageType)
@@ -315,6 +318,16 @@ data class ChatMessage(
         senderId == currentUid && resolvedType() != MessageType.CALL_LOG
 
     fun isTemporaryNote(): Boolean = resolvedType() == MessageType.TEMP_NOTE && (ttlSeconds ?: 0L) > 0L
+
+    fun isPoll(): Boolean = resolvedType() == MessageType.POLL && pollOptions.size >= 2
+
+    fun totalPollVotes(): Int = pollVotes.size
+
+    fun optionVoteCount(optionIndex: Int): Int =
+        pollVotes.values.count { it.toInt() == optionIndex }
+
+    fun selectedPollOption(uid: String): Int? =
+        pollVotes[uid]?.toInt()?.takeIf { it in pollOptions.indices }
 
     fun remainingSeconds(nowMillis: Long): Long? {
         val ttl = ttlSeconds ?: return null

@@ -1149,6 +1149,39 @@ class ChatDetailViewModel(
         }
     }
 
+    fun sendPollMessage(
+        conversation: Conversation,
+        senderName: String,
+        question: String,
+        options: List<String>,
+    ) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val result = repository.sendPollMessage(
+                conversation = conversation,
+                senderName = senderName,
+                question = question,
+                options = options,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Failed to create poll.")
+            }
+        }
+    }
+
+    fun voteOnPoll(message: ChatMessage, optionIndex: Int?) {
+        viewModelScope.launch {
+            val result = repository.voteOnPoll(
+                conversationId = conversationId,
+                message = message,
+                optionIndex = optionIndex,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not update poll vote.")
+            }
+        }
+    }
+
     fun toggleMessageStar(message: ChatMessage) {
         viewModelScope.launch {
             val targetStarred = !message.isStarredBy(currentUserId)

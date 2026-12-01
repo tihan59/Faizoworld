@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -34,8 +36,11 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -76,6 +82,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -104,8 +111,11 @@ import com.example.data.model.UserProfile
 import com.example.data.notifications.FaizoNotificationHelper
 import com.example.data.repository.AiChatHelperRepository
 import com.example.data.repository.FaizoRepository
+import com.example.security.BiometricLockHelper
 import com.example.ui.components.GlobalIncomingCallOverlay
+import com.example.ui.components.MyQrCodeDialog
 import com.example.ui.components.OfflineConnectivityBanner
+import com.example.ui.components.QrScannerDialog
 import com.example.ui.screens.ChatListScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CreateGroupSheet
@@ -114,6 +124,7 @@ import com.example.ui.screens.FindFriendsSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InviteOthersSheet
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.NearbyWalkieTalkieScreen
 import com.example.ui.screens.NewChatChooserSheet
 import com.example.ui.screens.PhoneOnboardingScreen
 import com.example.ui.screens.ProfileScreen
@@ -143,6 +154,7 @@ import kotlinx.coroutines.launch
 const val ROUTE_HOME = "home"
 const val ROUTE_CHATS = "chats"
 const val ROUTE_PROFILE = "profile"
+const val ROUTE_NEARBY_WALKIE = "nearby_walkie"
 const val ROUTE_CHAT_DETAIL =
     "chat/{conversationId}?highlightMessageId={highlightMessageId}&autoAcceptCallId={autoAcceptCallId}&openCallId={openCallId}&openCallSeq={openCallSeq}"
 
@@ -217,6 +229,8 @@ fun FaizoWorldApp(
     deepLinkOpenCallId: String? = null,
     deepLinkOpenCallSeq: Int = 0,
     skipSplash: Boolean = false,
+    isBiometricUnlocked: Boolean = true,
+    onBiometricUnlocked: () -> Unit = {},
     onDeepLinkConsumed: () -> Unit = {},
     onCallLockScreenStateChange: (Boolean) -> Unit = {},
     onRequestUnlockForCall: () -> Unit = {},
@@ -227,6 +241,9 @@ fun FaizoWorldApp(
     val themeMode by themePrefs.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
     val appLanguage by themePrefs.appLanguage.collectAsStateWithLifecycle(initialValue = AppLanguage.ENGLISH)
     val quietFocusEnabled by themePrefs.quietFocusEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val appLockEnabled by themePrefs.appLockEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val screenshotProtectionEnabled by themePrefs.screenshotProtectionEnabled.collectAsStateWithLifecycle(initialValue = false)
+    var biometricStatusMessage by remember { mutableStateOf<String?>(null) }
     val isFirebaseReady = remember(context, auth) {
         auth != null ||
             FirebaseApp.getApps(context).isNotEmpty() ||
@@ -335,6 +352,7 @@ fun FaizoWorldApp(
                     }
                 } else {
                     val uid = user.uid
+                    val strings = rememberAppStrings()
                     key(uid) {
                         AuthenticatedSessionHost(
                             currentUserId = uid,
@@ -344,6 +362,9 @@ fun FaizoWorldApp(
                             themeMode = themeMode,
                             appLanguage = appLanguage,
                             quietFocusEnabled = quietFocusEnabled,
+                            appLockEnabled = appLockEnabled,
+                            screenshotProtectionEnabled = screenshotProtectionEnabled,
+                            biometricStatusMessage = biometricStatusMessage,
                             deepLinkConversationId = deepLinkConversationId,
                             deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
                             deepLinkOpenCallId = deepLinkOpenCallId,
@@ -360,8 +381,43 @@ fun FaizoWorldApp(
                             onToggleQuietFocus = { enabled ->
                                 scope.launch { themePrefs.setQuietFocusEnabled(enabled) }
                             },
+                            onToggleAppLock = { enabled ->
+                                biometricStatusMessage = null
+                                if (!enabled) {
+                                    onBiometricUnlocked()
+                                    scope.launch { themePrefs.setAppLockEnabled(false) }
+                                } else {
+                                    val activity = context.findFragmentActivity()
+                                    if (activity == null || !BiometricLockHelper.canAuthenticate(context)) {
+                                        biometricStatusMessage = strings.biometricUnavailableNotice
+                                    } else {
+                                        BiometricLockHelper.launchPrompt(
+                                            activity = activity,
+                                            title = strings.biometricLockTitle,
+                                            subtitle = strings.appLockedSubtitle,
+                                            onAuthenticated = {
+                                                onBiometricUnlocked()
+                                                scope.launch { themePrefs.setAppLockEnabled(true) }
+                                            },
+                                            onError = { err ->
+                                                biometricStatusMessage = err
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                            onToggleScreenshotProtection = { enabled ->
+                                scope.launch { themePrefs.setScreenshotProtectionEnabled(enabled) }
+                            },
+                            onDismissBiometricStatus = { biometricStatusMessage = null },
                         )
                     }
+                }
+
+                if (user != null && !showSplash && appLockEnabled && !isBiometricUnlocked) {
+                    BiometricLockGateOverlay(
+                        onUnlocked = onBiometricUnlocked,
+                    )
                 }
 
                 AnimatedVisibility(
@@ -384,6 +440,9 @@ private fun AuthenticatedSessionHost(
     themeMode: ThemeMode,
     appLanguage: AppLanguage,
     quietFocusEnabled: Boolean,
+    appLockEnabled: Boolean,
+    screenshotProtectionEnabled: Boolean,
+    biometricStatusMessage: String?,
     deepLinkConversationId: String?,
     deepLinkAutoAcceptCallId: String?,
     deepLinkOpenCallId: String?,
@@ -394,6 +453,9 @@ private fun AuthenticatedSessionHost(
     onThemeModeChange: (ThemeMode) -> Unit,
     onAppLanguageChange: (AppLanguage) -> Unit,
     onToggleQuietFocus: (Boolean) -> Unit,
+    onToggleAppLock: (Boolean) -> Unit,
+    onToggleScreenshotProtection: (Boolean) -> Unit,
+    onDismissBiometricStatus: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -566,6 +628,9 @@ private fun AuthenticatedSessionHost(
                     themeMode = themeMode,
                     appLanguage = appLanguage,
                     quietFocusEnabled = quietFocusEnabled,
+                    appLockEnabled = appLockEnabled,
+                    screenshotProtectionEnabled = screenshotProtectionEnabled,
+                    biometricStatusMessage = biometricStatusMessage,
                     deepLinkConversationId = deepLinkConversationId,
                     deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
                     deepLinkOpenCallId = deepLinkOpenCallId,
@@ -576,6 +641,9 @@ private fun AuthenticatedSessionHost(
                     onThemeModeChange = onThemeModeChange,
                     onAppLanguageChange = onAppLanguageChange,
                     onToggleQuietFocus = onToggleQuietFocus,
+                    onToggleAppLock = onToggleAppLock,
+                    onToggleScreenshotProtection = onToggleScreenshotProtection,
+                    onDismissBiometricStatus = onDismissBiometricStatus,
                     isSavingProfile = isSavingProfile,
                     isDeletingAccount = isDeletingAccount,
                     requiresRecentLoginForDelete = requiresRecentLoginForDelete,
@@ -637,6 +705,9 @@ private fun MainShell(
     themeMode: ThemeMode,
     appLanguage: AppLanguage,
     quietFocusEnabled: Boolean,
+    appLockEnabled: Boolean,
+    screenshotProtectionEnabled: Boolean,
+    biometricStatusMessage: String?,
     deepLinkConversationId: String?,
     deepLinkAutoAcceptCallId: String?,
     deepLinkOpenCallId: String?,
@@ -647,6 +718,9 @@ private fun MainShell(
     onThemeModeChange: (ThemeMode) -> Unit,
     onAppLanguageChange: (AppLanguage) -> Unit,
     onToggleQuietFocus: (Boolean) -> Unit,
+    onToggleAppLock: (Boolean) -> Unit,
+    onToggleScreenshotProtection: (Boolean) -> Unit,
+    onDismissBiometricStatus: () -> Unit,
     isSavingProfile: Boolean,
     isDeletingAccount: Boolean,
     requiresRecentLoginForDelete: Boolean,
@@ -712,6 +786,9 @@ private fun MainShell(
     var showFindFriendsSheet by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showInviteSheet by remember { mutableStateOf(false) }
+    var showMyQrDialog by remember { mutableStateOf(false) }
+    var showQrScannerDialog by remember { mutableStateOf(false) }
+    var qrScanNotice by remember { mutableStateOf<String?>(null) }
 
     // Notification permission + foreground/background state
     var notificationsEnabled by remember {
@@ -1092,6 +1169,20 @@ private fun MainShell(
                             onOpenFindFriends = { showFindFriendsSheet = true },
                             onOpenInviteOthers = { showInviteSheet = true },
                             onOpenChatsTab = { navigateTopTab(ROUTE_CHATS) },
+                            onOpenNearbyWalkie = {
+                                navController.navigate(ROUTE_NEARBY_WALKIE) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenMyQr = { showMyQrDialog = true },
+                            onOpenScanQr = { showQrScannerDialog = true },
+                        )
+                    }
+
+                    composable(ROUTE_NEARBY_WALKIE) {
+                        NearbyWalkieTalkieScreen(
+                            currentUser = currentUser,
+                            onNavigateBack = { navController.popBackStack() },
                         )
                     }
 
@@ -1135,6 +1226,9 @@ private fun MainShell(
                             notificationsEnabled = notificationsEnabled,
                             messageChannelAudible = messageChannelAudible,
                             fullScreenIntentAllowed = fullScreenIntentAllowed,
+                            appLockEnabled = appLockEnabled,
+                            screenshotProtectionEnabled = screenshotProtectionEnabled,
+                            biometricStatusMessage = biometricStatusMessage,
                             isSavingProfile = isSavingProfile,
                             isDeletingAccount = isDeletingAccount,
                             requiresRecentLoginForDelete = requiresRecentLoginForDelete,
@@ -1159,6 +1253,9 @@ private fun MainShell(
                                 )
                             },
                             onRequestFullScreenIntentPermission = openFullScreenIntentSettings,
+                            onToggleAppLock = onToggleAppLock,
+                            onToggleScreenshotProtection = onToggleScreenshotProtection,
+                            onDismissBiometricStatus = onDismissBiometricStatus,
                             onUpdateAvatar = onUpdateAvatar,
                             onRemoveAvatar = onRemoveAvatar,
                             onUnblockUser = { targetUid -> onSetUserBlocked(targetUid, false) },
@@ -1309,6 +1406,14 @@ private fun MainShell(
             onRemoveContact = { contact ->
                 discoveryVm.removeSavedContact(contact.contactUid)
             },
+            onOpenMyQr = {
+                showFindFriendsSheet = false
+                showMyQrDialog = true
+            },
+            onOpenScanQr = {
+                showFindFriendsSheet = false
+                showQrScannerDialog = true
+            },
             onDismiss = {
                 discoveryVm.resetCreationError()
                 showFindFriendsSheet = false
@@ -1341,6 +1446,142 @@ private fun MainShell(
             onDismiss = { showInviteSheet = false },
         )
     }
+
+    if (showMyQrDialog) {
+        MyQrCodeDialog(
+            user = currentUser,
+            onOpenScanner = {
+                showMyQrDialog = false
+                showQrScannerDialog = true
+            },
+            onDismiss = { showMyQrDialog = false },
+        )
+    }
+
+    if (showQrScannerDialog) {
+        QrScannerDialog(
+            onQrPayloadDetected = { payload ->
+                showQrScannerDialog = false
+                if (payload.uid == uid) {
+                    showMyQrDialog = true
+                } else {
+                    discoveryVm.lookupFromQrPayload(payload)
+                    showFindFriendsSheet = true
+                }
+            },
+            onInvalidQr = { message ->
+                qrScanNotice = message
+            },
+            onDismiss = { showQrScannerDialog = false },
+        )
+    }
+
+    val pendingQrNotice = qrScanNotice
+    if (!pendingQrNotice.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { qrScanNotice = null },
+            title = { Text(strings.scanQrTitle) },
+            text = { Text(pendingQrNotice) },
+            confirmButton = {
+                TextButton(onClick = { qrScanNotice = null }) {
+                    Text(strings.okLabel)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BiometricLockGateOverlay(
+    onUnlocked: () -> Unit,
+) {
+    val context = LocalContext.current
+    val strings = rememberAppStrings()
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    val launchUnlock: () -> Unit = {
+        val activity = context.findFragmentActivity()
+        if (activity != null && BiometricLockHelper.canAuthenticate(context)) {
+            BiometricLockHelper.launchPrompt(
+                activity = activity,
+                title = strings.appLockedTitle,
+                subtitle = strings.appLockedSubtitle,
+                onAuthenticated = {
+                    authError = null
+                    onUnlocked()
+                },
+                onError = { err ->
+                    authError = err
+                },
+            )
+        } else {
+            onUnlocked()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        launchUnlock()
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("biometric_lock_overlay"),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Fingerprint,
+                    contentDescription = strings.appLockedTitle,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(64.dp),
+                )
+                Text(
+                    text = strings.appLockedTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = strings.appLockedSubtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                if (!authError.isNullOrBlank()) {
+                    Text(
+                        text = authError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    onClick = launchUnlock,
+                    modifier = Modifier.testTag("biometric_unlock_button"),
+                ) {
+                    Text(strings.unlockAppButton)
+                }
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext.findFragmentActivity()
+    else -> null
 }
 
 @Composable
