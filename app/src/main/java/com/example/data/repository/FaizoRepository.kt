@@ -17,6 +17,7 @@ import com.example.data.model.ConversationSearchMatch
 import com.example.data.model.MAX_GROUP_MESH_PARTICIPANTS
 import com.example.data.model.MessageType
 import com.example.data.model.ReportReason
+import com.example.data.model.SavedNote
 import com.example.data.model.UserLookup
 import com.example.data.model.UserPresence
 import com.example.data.model.UserProfile
@@ -29,6 +30,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -999,6 +1001,38 @@ class FaizoRepository(
         )
     }
 
+    suspend fun sendScheduledMessage(
+        conversationId: String,
+        senderName: String,
+        rawText: String,
+        clientMessageId: String,
+    ): Result<Unit> {
+        val docPath = "conversations/$conversationId"
+        return try {
+            val uid = requireUserId()
+            val snap = withTimeout(8_000L) {
+                db.collection("conversations").document(conversationId).get().await()
+            }
+            val conversation = snap.toObject(Conversation::class.java)
+                ?: return Result.failure(IllegalStateException("Conversation no longer exists."))
+            if (uid !in conversation.memberUids) {
+                return Result.failure(IllegalStateException("Not a member of this conversation."))
+            }
+            sendMessage(
+                conversation = conversation,
+                senderName = senderName,
+                rawText = rawText,
+                messageType = MessageType.TEXT,
+                clientMessageId = clientMessageId,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun sendMessage(
         conversation: Conversation,
         senderName: String,
@@ -1058,6 +1092,7 @@ class FaizoRepository(
                 MessageType.TEMP_NOTE -> "⏳ Quiet note"
                 MessageType.CALL_LOG -> "📞 $trimmed"
                 MessageType.POLL -> "📊 $trimmed"
+                MessageType.GAME -> "🎮 Tic-Tac-Toe"
                 MessageType.TEXT -> trimmed
             }.take(500)
 
@@ -1601,6 +1636,385 @@ class FaizoRepository(
                 .collection("messages")
                 .document(message.id)
                 .update(mapOf("pollVotes.$uid" to value))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendTicTacToeGame(
+        conversation: Conversation,
+        senderName: String,
+    ): Result<Unit> {
+        var docPath = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val convRef = db.collection("conversations").document(conversation.id)
+            val msgRef = convRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val nextUnread = conversation.memberUids.associateWith { memberUid ->
+                if (memberUid == uid) 0L
+                else ((conversation.unreadCounts[memberUid] as? Number)?.toLong() ?: 0L) + 1L
+            }
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+            val prefilledOUid = if (!conversation.isGroup() && conversation.memberUids.size == 2) {
+                conversation.memberUids.firstOrNull { it != uid }.orEmpty()
+            } else {
+                ""
+            }
+
+            val msgPayload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "senderName" to safeSenderName,
+                "text" to "🎮 Tic-Tac-Toe",
+                "messageType" to MessageType.GAME.raw,
+                "gameBoard" to com.example.ui.components.TicTacToeLogic.EMPTY_BOARD,
+                "gameXUid" to uid,
+                "gameOUid" to prefilledOUid,
+                "gameTurn" to "X",
+                "gameWinner" to "",
+                "memberUids" to conversation.memberUids,
+                "reactions" to emptyMap<String, String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            val convUpdatePayload = buildMap<String, Any> {
+                put("lastMessageText", "🎮 Tic-Tac-Toe")
+                put("lastMessageType", MessageType.GAME.raw)
+                put("lastMessageSenderId", uid)
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("unreadCounts", nextUnread)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (conversation.typingUpdatedAt.containsKey(uid)) {
+                    put("typingUpdatedAt.$uid", FieldValue.delete())
+                }
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, msgPayload)
+            batch.update(convRef, convUpdatePayload)
+            withTimeout(10_000L) { batch.commit().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun makeTicTacToeMove(
+        conversationId: String,
+        message: ChatMessage,
+        cellIndex: Int,
+    ): Result<Unit> {
+        val docPath = "conversations/$conversationId/messages/${message.id}"
+        return try {
+            val uid = requireUserId()
+            require(message.isTicTacToeGame()) { "Message is not a Tic-Tac-Toe game." }
+            val outcome = com.example.ui.components.TicTacToeLogic.applyMove(
+                board = message.gameBoard ?: com.example.ui.components.TicTacToeLogic.EMPTY_BOARD,
+                cellIndex = cellIndex,
+                currentTurn = message.gameTurn.orEmpty(),
+                currentUid = uid,
+                gameXUid = message.gameXUid.orEmpty(),
+                gameOUid = message.gameOUid.orEmpty(),
+            ) ?: error("Not your turn or invalid square.")
+
+            db.collection("conversations")
+                .document(conversationId)
+                .collection("messages")
+                .document(message.id)
+                .update(
+                    mapOf(
+                        "gameBoard" to outcome.board,
+                        "gameOUid" to outcome.gameOUid,
+                        "gameTurn" to outcome.nextTurn,
+                        "gameWinner" to outcome.winner,
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendConnectFourGame(
+        conversation: Conversation,
+        senderName: String,
+    ): Result<Unit> {
+        var docPath = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val convRef = db.collection("conversations").document(conversation.id)
+            val msgRef = convRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val nextUnread = conversation.memberUids.associateWith { memberUid ->
+                if (memberUid == uid) 0L
+                else ((conversation.unreadCounts[memberUid] as? Number)?.toLong() ?: 0L) + 1L
+            }
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+            val prefilledOUid = if (!conversation.isGroup() && conversation.memberUids.size == 2) {
+                conversation.memberUids.firstOrNull { it != uid }.orEmpty()
+            } else {
+                ""
+            }
+
+            val msgPayload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "senderName" to safeSenderName,
+                "text" to "🔴 Connect Four",
+                "messageType" to MessageType.GAME.raw,
+                "gameKind" to "connect4",
+                "gameBoard" to com.example.ui.components.ConnectFourLogic.EMPTY_BOARD,
+                "gameXUid" to uid,
+                "gameOUid" to prefilledOUid,
+                "gameTurn" to "X",
+                "gameWinner" to "",
+                "memberUids" to conversation.memberUids,
+                "reactions" to emptyMap<String, String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            val convUpdatePayload = buildMap<String, Any> {
+                put("lastMessageText", "🔴 Connect Four")
+                put("lastMessageType", MessageType.GAME.raw)
+                put("lastMessageSenderId", uid)
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("unreadCounts", nextUnread)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (conversation.typingUpdatedAt.containsKey(uid)) {
+                    put("typingUpdatedAt.$uid", FieldValue.delete())
+                }
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, msgPayload)
+            batch.update(convRef, convUpdatePayload)
+            withTimeout(10_000L) { batch.commit().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun makeConnectFourMove(
+        conversationId: String,
+        message: ChatMessage,
+        column: Int,
+    ): Result<Unit> {
+        val docPath = "conversations/$conversationId/messages/${message.id}"
+        return try {
+            val uid = requireUserId()
+            require(message.isConnectFourGame()) { "Message is not a Connect Four game." }
+            val outcome = com.example.ui.components.ConnectFourLogic.applyMove(
+                board = message.gameBoard ?: com.example.ui.components.ConnectFourLogic.EMPTY_BOARD,
+                col = column,
+                currentTurn = message.gameTurn.orEmpty(),
+                currentUid = uid,
+                gameXUid = message.gameXUid.orEmpty(),
+                gameOUid = message.gameOUid.orEmpty(),
+            ) ?: error("Not your turn or column full.")
+
+            db.collection("conversations")
+                .document(conversationId)
+                .collection("messages")
+                .document(message.id)
+                .update(
+                    mapOf(
+                        "gameBoard" to outcome.board,
+                        "gameOUid" to outcome.gameOUid,
+                        "gameTurn" to outcome.nextTurn,
+                        "gameWinner" to outcome.winner,
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendRpsGame(
+        conversation: Conversation,
+        senderName: String,
+    ): Result<Unit> {
+        var docPath = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val convRef = db.collection("conversations").document(conversation.id)
+            val msgRef = convRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val nextUnread = conversation.memberUids.associateWith { memberUid ->
+                if (memberUid == uid) 0L
+                else ((conversation.unreadCounts[memberUid] as? Number)?.toLong() ?: 0L) + 1L
+            }
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+
+            val msgPayload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "senderName" to safeSenderName,
+                "text" to "✊ Rock-Paper-Scissors",
+                "messageType" to MessageType.GAME.raw,
+                "gameKind" to "rps",
+                "gamePicks" to emptyMap<String, String>(),
+                "memberUids" to conversation.memberUids,
+                "reactions" to emptyMap<String, String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            val convUpdatePayload = buildMap<String, Any> {
+                put("lastMessageText", "✊ Rock-Paper-Scissors")
+                put("lastMessageType", MessageType.GAME.raw)
+                put("lastMessageSenderId", uid)
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("unreadCounts", nextUnread)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (conversation.typingUpdatedAt.containsKey(uid)) {
+                    put("typingUpdatedAt.$uid", FieldValue.delete())
+                }
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, msgPayload)
+            batch.update(convRef, convUpdatePayload)
+            withTimeout(10_000L) { batch.commit().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitRpsPick(
+        conversationId: String,
+        message: ChatMessage,
+        pick: String,
+    ): Result<Unit> {
+        val docPath = "conversations/$conversationId/messages/${message.id}"
+        return try {
+            val uid = requireUserId()
+            require(message.isRpsGame()) { "Message is not Rock-Paper-Scissors." }
+            require(com.example.ui.components.RpsGameLogic.isValidPick(pick)) { "Invalid move." }
+            require(!message.gamePicks.containsKey(uid)) { "Already locked in." }
+            require(message.gamePicks.size < 2) { "Both players already locked in." }
+
+            db.collection("conversations")
+                .document(conversationId)
+                .collection("messages")
+                .document(message.id)
+                .update(mapOf("gamePicks.$uid" to pick))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendTriviaQuizGame(
+        conversation: Conversation,
+        senderName: String,
+        question: String,
+        options: List<String>,
+        correctIndex: Int,
+    ): Result<Unit> {
+        var docPath = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanQuestion = question.trim().take(1000)
+            val cleanOptions = options.map { it.trim().take(80) }.filter { it.isNotBlank() }
+            require(cleanQuestion.isNotBlank() && cleanOptions.size == 4 && correctIndex in 0..3) {
+                "Quiz needs question, 4 options, and valid answer index."
+            }
+
+            val convRef = db.collection("conversations").document(conversation.id)
+            val msgRef = convRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val nextUnread = conversation.memberUids.associateWith { memberUid ->
+                if (memberUid == uid) 0L
+                else ((conversation.unreadCounts[memberUid] as? Number)?.toLong() ?: 0L) + 1L
+            }
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+
+            val msgPayload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "senderName" to safeSenderName,
+                "text" to cleanQuestion,
+                "messageType" to MessageType.GAME.raw,
+                "gameKind" to "quiz",
+                "pollOptions" to cleanOptions,
+                "gameQuizAnswer" to correctIndex.toLong(),
+                "gamePicks" to emptyMap<String, String>(),
+                "memberUids" to conversation.memberUids,
+                "reactions" to emptyMap<String, String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            val convUpdatePayload = buildMap<String, Any> {
+                put("lastMessageText", "🧠 $cleanQuestion".take(500))
+                put("lastMessageType", MessageType.GAME.raw)
+                put("lastMessageSenderId", uid)
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("unreadCounts", nextUnread)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (conversation.typingUpdatedAt.containsKey(uid)) {
+                    put("typingUpdatedAt.$uid", FieldValue.delete())
+                }
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, msgPayload)
+            batch.update(convRef, convUpdatePayload)
+            withTimeout(10_000L) { batch.commit().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitTriviaQuizAnswer(
+        conversationId: String,
+        message: ChatMessage,
+        optionIndex: Int,
+    ): Result<Unit> {
+        val docPath = "conversations/$conversationId/messages/${message.id}"
+        return try {
+            val uid = requireUserId()
+            require(message.isTriviaQuizGame()) { "Message is not a trivia quiz." }
+            require(optionIndex in 0..3) { "Invalid quiz choice." }
+            require(!message.gamePicks.containsKey(uid)) { "Already answered." }
+
+            db.collection("conversations")
+                .document(conversationId)
+                .collection("messages")
+                .document(message.id)
+                .update(mapOf("gamePicks.$uid" to optionIndex.toString()))
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -2694,6 +3108,112 @@ class FaizoRepository(
             .flowOn(Dispatchers.Default)
     }
 
+    fun observeSavedNotes(userId: String): Flow<List<SavedNote>> {
+        if (userId.isBlank()) return flowOf(emptyList())
+        val path = "users/$userId/savedNotes"
+        return db.collection("users")
+            .document(userId)
+            .collection("savedNotes")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(200)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(SavedNote::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedWith(
+                    compareByDescending<SavedNote> { it.pinned }
+                        .thenByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                )
+            }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null && auth.currentUser != null) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                }
+                emit(emptyList())
+            }
+    }
+
+    suspend fun addSavedNote(
+        text: String,
+        category: String = "note",
+        sourceSenderName: String? = null,
+        pinned: Boolean = false,
+    ): Result<Unit> {
+        var docPath = "users/savedNotes"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(2000)
+            require(cleanText.isNotBlank()) { "Saved note cannot be empty." }
+            val safeCategory = if (category in setOf("note", "link", "reminder")) category else "note"
+            val noteRef = db.collection("users").document(uid).collection("savedNotes").document()
+            docPath = noteRef.path
+            val payload = buildMap<String, Any> {
+                put("text", cleanText)
+                put("category", safeCategory)
+                put("pinned", pinned)
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+                sourceSenderName?.trim()?.take(50)?.takeIf { it.isNotBlank() }?.let {
+                    put("sourceSenderName", it)
+                }
+            }
+            noteRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSavedNotePinned(
+        noteId: String,
+        pinned: Boolean,
+    ): Result<Unit> {
+        var docPath = "users/savedNotes/$noteId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid).collection("savedNotes").document(noteId)
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "pinned" to pinned,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSavedNote(noteId: String): Result<Unit> {
+        var docPath = "users/savedNotes/$noteId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid).collection("savedNotes").document(noteId)
+            docPath = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         internal fun previewSnippetFor(message: ChatMessage): String {
             val trimmed = message.text.trim()
@@ -2705,6 +3225,12 @@ class FaizoRepository(
                 MessageType.TEMP_NOTE -> "⏳ Quiet note"
                 MessageType.CALL_LOG -> "📞 $trimmed"
                 MessageType.POLL -> "📊 $trimmed"
+                MessageType.GAME -> when (message.resolvedGameKind()) {
+                    "connect4" -> "🔴 Connect Four"
+                    "rps" -> "✊ Rock-Paper-Scissors"
+                    "quiz" -> "🧠 ${trimmed.take(80)}"
+                    else -> "🎮 Tic-Tac-Toe"
+                }
                 MessageType.TEXT -> trimmed
             }.take(500).ifBlank { "Message" }
         }

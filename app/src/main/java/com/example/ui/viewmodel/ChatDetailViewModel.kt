@@ -1182,6 +1182,119 @@ class ChatDetailViewModel(
         }
     }
 
+    fun sendTicTacToeGame(conversation: Conversation, senderName: String) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val result = repository.sendTicTacToeGame(
+                conversation = conversation,
+                senderName = senderName,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Failed to start Tic-Tac-Toe game.")
+            }
+        }
+    }
+
+    fun makeTicTacToeMove(message: ChatMessage, cellIndex: Int) {
+        viewModelScope.launch {
+            val result = repository.makeTicTacToeMove(
+                conversationId = conversationId,
+                message = message,
+                cellIndex = cellIndex,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not update game move.")
+            }
+        }
+    }
+
+    fun sendConnectFourGame(conversation: Conversation, senderName: String) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val result = repository.sendConnectFourGame(
+                conversation = conversation,
+                senderName = senderName,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Failed to start Connect Four.")
+            }
+        }
+    }
+
+    fun makeConnectFourMove(message: ChatMessage, column: Int) {
+        viewModelScope.launch {
+            val result = repository.makeConnectFourMove(
+                conversationId = conversationId,
+                message = message,
+                column = column,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not drop disc.")
+            }
+        }
+    }
+
+    fun sendRpsGame(conversation: Conversation, senderName: String) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val result = repository.sendRpsGame(
+                conversation = conversation,
+                senderName = senderName,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Failed to start Rock-Paper-Scissors.")
+            }
+        }
+    }
+
+    fun submitRpsPick(message: ChatMessage, pick: String) {
+        viewModelScope.launch {
+            val result = repository.submitRpsPick(
+                conversationId = conversationId,
+                message = message,
+                pick = pick,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not lock in choice.")
+            }
+        }
+    }
+
+    fun sendTriviaQuizGame(
+        conversation: Conversation,
+        senderName: String,
+        isBangla: Boolean,
+        excludeQuestion: String? = null,
+    ) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val q = com.example.ui.components.TriviaQuizBank.pickRandomQuestion(excludeQuestion)
+            val result = repository.sendTriviaQuizGame(
+                conversation = conversation,
+                senderName = senderName,
+                question = if (isBangla) q.questionBn else q.questionEn,
+                options = if (isBangla) q.optionsBn else q.optionsEn,
+                correctIndex = q.correctIndex,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Failed to start Trivia Quiz.")
+            }
+        }
+    }
+
+    fun submitTriviaQuizAnswer(message: ChatMessage, optionIndex: Int) {
+        viewModelScope.launch {
+            val result = repository.submitTriviaQuizAnswer(
+                conversationId = conversationId,
+                message = message,
+                optionIndex = optionIndex,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not submit quiz answer.")
+            }
+        }
+    }
+
     fun toggleMessageStar(message: ChatMessage) {
         viewModelScope.launch {
             val targetStarred = !message.isStarredBy(currentUserId)
@@ -1192,6 +1305,36 @@ class ChatDetailViewModel(
             )
             result.onFailure { err ->
                 _actionError.value = friendlyFirestoreMessage(err, "Could not update starred message.")
+            }
+        }
+    }
+
+    fun saveMessageToVault(message: ChatMessage, successNotice: String) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val rawContent = buildString {
+                if (message.text.isNotBlank()) {
+                    append(message.text.trim())
+                } else if (!message.fileName.isNullOrBlank()) {
+                    append(message.fileName.trim())
+                }
+            }.ifBlank { "Saved message" }
+            val inferredCategory = if (rawContent.contains("http://", ignoreCase = true) ||
+                rawContent.contains("https://", ignoreCase = true)
+            ) {
+                "link"
+            } else {
+                "note"
+            }
+            val result = repository.addSavedNote(
+                text = rawContent,
+                category = inferredCategory,
+                sourceSenderName = message.senderName.takeIf { it.isNotBlank() },
+            )
+            result.onSuccess {
+                _actionNotice.value = successNotice
+            }.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not save message to Vault.")
             }
         }
     }

@@ -49,7 +49,9 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HowToVote
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -75,7 +78,9 @@ import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Timer
@@ -155,10 +160,14 @@ import com.example.data.model.MessageType
 import com.example.data.model.ReportReason
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.data.notifications.ScheduledMessageItem
+import com.example.data.notifications.ScheduledMessagesStore
 import com.example.ui.components.AnimatedTypingDots
 import com.example.ui.components.AudioRoutePickerSheet
 import com.example.ui.components.BanglishAssistPanel
+import com.example.ui.components.BlankDoodleSketchDialog
 import com.example.ui.components.ChatMoodPalette
+import com.example.ui.components.ConnectFourMessageContent
 import com.example.ui.components.CreatePollDialog
 import com.example.ui.components.FileDocumentMessageContent
 import com.example.ui.components.ForwardConversationPickerSheet
@@ -167,6 +176,7 @@ import com.example.ui.components.FullscreenVideoPlayerDialog
 import com.example.ui.components.InAppPdfViewerDialog
 import com.example.ui.components.LinkifiedMessageText
 import com.example.ui.components.MediaCaptionPreviewDialog
+import com.example.ui.components.MiniGamesPickerDialog
 import com.example.ui.components.MoodSelectorSheet
 import com.example.ui.components.OfflineConnectivityBanner
 import com.example.ui.components.PendingMediaUploadBubble
@@ -176,16 +186,23 @@ import com.example.ui.components.PollMessageContent
 import com.example.ui.components.PresenceStatusDot
 import com.example.ui.components.QuietFocusAndTempNoteBar
 import com.example.ui.components.ReportAbuseDialog
+import com.example.ui.components.RpsMessageContent
+import com.example.ui.components.ScheduleMessageDialog
 import com.example.ui.components.ScrollToBottomUnreadPill
 import com.example.ui.components.SharedMediaGallerySheet
 import com.example.ui.components.SoftElevatedCard
 import com.example.ui.components.StarredMessagesSheet
 import com.example.ui.components.ThreadAnchorBanner
+import com.example.ui.components.TriviaQuizMessageContent
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VideoCallModalDialog
 import com.example.ui.components.VideoMessageContent
 import com.example.ui.components.VoiceCallBanner
 import com.example.ui.components.VoiceCallModalDialog
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import com.example.ui.components.VoiceNoteMessageContent
 import com.example.ui.components.VoiceRecordingComposerBar
 import com.example.ui.components.formatDuration
@@ -360,8 +377,16 @@ fun ChatScreen(
     var pdfViewerTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingMediaCaption by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
     var drawingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var showBlankDoodleDialog by remember { mutableStateOf(false) }
+    var showGamesPickerDialog by remember { mutableStateOf(false) }
     var showCreatePollDialog by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
     var copiedNoticeVisible by remember { mutableStateOf(false) }
+    val scheduleChangeSeq by ScheduledMessagesStore.changes.collectAsStateWithLifecycle()
+    val pendingScheduledForChat = remember(conversation?.id, currentUser.uid, scheduleChangeSeq) {
+        val convId = conversation?.id ?: return@remember emptyList()
+        ScheduledMessagesStore.listForConversation(context, currentUser.uid, convId)
+    }
     var showCallModal by remember { mutableStateOf(false) }
     var minimizedCallId by remember { mutableStateOf<String?>(null) }
     var isSpeakerOn by remember(activeCall?.id) { mutableStateOf(defaultSpeakerForCall(activeCall?.isVideoCall() == true)) }
@@ -1496,6 +1521,23 @@ fun ChatScreen(
                     documentPickerLauncher.launch(arrayOf("application/pdf", "*/*"))
                 },
                 onCreatePollClick = { showCreatePollDialog = true },
+                onOpenDoodlePadClick = { showBlankDoodleDialog = true },
+                onOpenGamesHubClick = { showGamesPickerDialog = true },
+                onScheduleMessageClick = { showScheduleDialog = true },
+                pendingScheduledMessages = pendingScheduledForChat,
+                onSendScheduledNow = { item ->
+                    conversation?.let { conv ->
+                        viewModel.sendMessage(
+                            conversation = conv,
+                            senderName = currentUser.name,
+                            overrideText = item.text,
+                        )
+                        ScheduledMessagesStore.remove(context, currentUser.uid, item.id)
+                    }
+                },
+                onDeleteScheduled = { item ->
+                    ScheduledMessagesStore.remove(context, currentUser.uid, item.id)
+                },
                 onSetUserBlocked = onSetUserBlocked,
             )
         },
@@ -1689,6 +1731,44 @@ fun ChatScreen(
                                         onVotePoll = { optionIdx ->
                                             viewModel.voteOnPoll(msg, optionIdx)
                                         },
+                                        memberNames = conversation?.memberNames.orEmpty(),
+                                        onMakeTicTacToeMove = { cellIdx ->
+                                            viewModel.makeTicTacToeMove(msg, cellIdx)
+                                        },
+                                        onPlayTicTacToeAgain = {
+                                            conversation?.let { conv ->
+                                                viewModel.sendTicTacToeGame(conv, currentUser.name)
+                                            }
+                                        },
+                                        onDropConnect4Column = { colIdx ->
+                                            viewModel.makeConnectFourMove(msg, colIdx)
+                                        },
+                                        onPlayConnect4Again = {
+                                            conversation?.let { conv ->
+                                                viewModel.sendConnectFourGame(conv, currentUser.name)
+                                            }
+                                        },
+                                        onPickRpsMove = { pick ->
+                                            viewModel.submitRpsPick(msg, pick)
+                                        },
+                                        onPlayRpsAgain = {
+                                            conversation?.let { conv ->
+                                                viewModel.sendRpsGame(conv, currentUser.name)
+                                            }
+                                        },
+                                        onAnswerTriviaQuiz = { optIdx ->
+                                            viewModel.submitTriviaQuizAnswer(msg, optIdx)
+                                        },
+                                        onNextTriviaQuiz = {
+                                            conversation?.let { conv ->
+                                                viewModel.sendTriviaQuizGame(
+                                                    conversation = conv,
+                                                    senderName = currentUser.name,
+                                                    isBangla = strings.isBangla,
+                                                    excludeQuestion = msg.text,
+                                                )
+                                            }
+                                        },
                                     )
                                 }
 
@@ -1818,6 +1898,38 @@ fun ChatScreen(
         )
     }
 
+    if (showBlankDoodleDialog && conversation != null) {
+        BlankDoodleSketchDialog(
+            onSendDoodleUri = { doodleUri ->
+                showBlankDoodleDialog = false
+                viewModel.sendPhotoMessage(
+                    context = context,
+                    uri = doodleUri,
+                    conversation = conversation,
+                    senderName = currentUser.name,
+                    caption = "",
+                )
+            },
+            onDismiss = { showBlankDoodleDialog = false },
+        )
+    }
+
+    if (showGamesPickerDialog && conversation != null) {
+        MiniGamesPickerDialog(
+            onDismiss = { showGamesPickerDialog = false },
+            onStartTicTacToe = { viewModel.sendTicTacToeGame(conversation, currentUser.name) },
+            onStartConnectFour = { viewModel.sendConnectFourGame(conversation, currentUser.name) },
+            onStartRps = { viewModel.sendRpsGame(conversation, currentUser.name) },
+            onStartTriviaQuiz = {
+                viewModel.sendTriviaQuizGame(
+                    conversation = conversation,
+                    senderName = currentUser.name,
+                    isBangla = strings.isBangla,
+                )
+            },
+        )
+    }
+
     if (showCreatePollDialog && conversation != null) {
         CreatePollDialog(
             onCreatePoll = { question, options ->
@@ -1830,6 +1942,31 @@ fun ChatScreen(
                 )
             },
             onDismiss = { showCreatePollDialog = false },
+        )
+    }
+
+    if (showScheduleDialog && conversation != null) {
+        ScheduleMessageDialog(
+            initialText = viewModel.composerText.value,
+            onConfirmSchedule = { msgText, scheduledAtMs ->
+                showScheduleDialog = false
+                val convTitle = conversation.displayTitle(currentUser.uid, strings.isBangla)
+                ScheduledMessagesStore.schedule(
+                    context = context,
+                    item = ScheduledMessageItem(
+                        id = UUID.randomUUID().toString().replace("-", "").take(16),
+                        userId = currentUser.uid,
+                        conversationId = conversation.id,
+                        conversationTitle = convTitle,
+                        senderName = currentUser.name,
+                        text = msgText,
+                        scheduledAtMillis = scheduledAtMs,
+                    ),
+                )
+                viewModel.updateComposerText("")
+                viewModel.setActionNotice(strings.scheduleSavedNotice)
+            },
+            onDismiss = { showScheduleDialog = false },
         )
     }
 
@@ -2006,6 +2143,15 @@ fun ChatScreen(
                 {
                     activeReactionTargetId = null
                     viewModel.toggleMessageStar(activeActionMessage)
+                }
+            } else null,
+            onSaveToVaultClick = if (actionMsgType != MessageType.CALL_LOG &&
+                !activeActionMessage.isTemporaryNote() &&
+                (activeActionMessage.text.isNotBlank() || !activeActionMessage.fileName.isNullOrBlank())
+            ) {
+                {
+                    activeReactionTargetId = null
+                    viewModel.saveMessageToVault(activeActionMessage, strings.savedToVaultNotice)
                 }
             } else null,
             onSaveMediaClick = if (saveableKind != null && !activeActionMessage.mediaData.isNullOrBlank()) {
@@ -2212,6 +2358,12 @@ private fun ChatComposerSection(
     onPickVideoClick: () -> Unit,
     onPickDocumentClick: () -> Unit,
     onCreatePollClick: () -> Unit,
+    onOpenDoodlePadClick: () -> Unit = {},
+    onOpenGamesHubClick: () -> Unit = {},
+    onScheduleMessageClick: () -> Unit = {},
+    pendingScheduledMessages: List<ScheduledMessageItem> = emptyList(),
+    onSendScheduledNow: (ScheduledMessageItem) -> Unit = {},
+    onDeleteScheduled: (ScheduledMessageItem) -> Unit = {},
     onSetUserBlocked: (targetUid: String, blocked: Boolean) -> Unit,
 ) {
     val strings = rememberAppStrings()
@@ -2224,6 +2376,7 @@ private fun ChatComposerSection(
     val isTempNoteSelected by viewModel.isTempNoteSelected.collectAsStateWithLifecycle()
     val tempNoteTtlSeconds by viewModel.tempNoteTtlSeconds.collectAsStateWithLifecycle()
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showScheduledExpanded by remember { mutableStateOf(false) }
 
     val sendCurrentMessage: () -> Unit = {
         if (conversation != null && !isPeerBlocked && composerText.isNotBlank() && !isSending) {
@@ -2283,6 +2436,91 @@ private fun ChatComposerSection(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                }
+            }
+
+            if (pendingScheduledMessages.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pending_scheduled_banner"),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showScheduledExpanded = !showScheduledExpanded }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${pendingScheduledMessages.size} ${strings.scheduleBannerPrefix}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = if (showScheduledExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        if (showScheduledExpanded) {
+                            pendingScheduledMessages.forEach { schedItem ->
+                                val timeFormatted = remember(schedItem.id, schedItem.scheduledAtMillis) {
+                                    SimpleDateFormat("MMM d, hh:mm a", Locale.getDefault()).format(Date(schedItem.scheduledAtMillis))
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = schedItem.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = timeFormatted,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onSendScheduledNow(schedItem) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(strings.scheduleSendNowBtn, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteScheduled(schedItem) },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = strings.deleteAction,
+                                            tint = ErrorRose,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2510,6 +2748,39 @@ private fun ChatComposerSection(
                                     },
                                     modifier = Modifier.testTag("attach_poll_button"),
                                 )
+                                DropdownMenuItem(
+                                    text = { Text(strings.attachDoodleLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Brush, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onOpenDoodlePadClick()
+                                    },
+                                    modifier = Modifier.testTag("attach_doodle_button"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.attachGamesHubLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.SportsEsports, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onOpenGamesHubClick()
+                                    },
+                                    modifier = Modifier.testTag("attach_games_button"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.attachScheduleLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Schedule, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onScheduleMessageClick()
+                                    },
+                                    modifier = Modifier.testTag("attach_schedule_button"),
+                                )
                             }
                         }
 
@@ -2639,6 +2910,7 @@ private fun MessageActionsBottomSheet(
     onCopyClick: (() -> Unit)?,
     onForwardClick: (() -> Unit)?,
     onStarClick: (() -> Unit)?,
+    onSaveToVaultClick: (() -> Unit)? = null,
     onSaveMediaClick: (() -> Unit)?,
     onPinAnchorClick: () -> Unit,
     onReportClick: (() -> Unit)?,
@@ -2770,6 +3042,15 @@ private fun MessageActionsBottomSheet(
                     onClick = onStarClick,
                 )
             }
+            if (onSaveToVaultClick != null) {
+                MessageSheetActionRow(
+                    icon = Icons.Rounded.Bookmark,
+                    label = strings.saveToVaultAction,
+                    tint = MaterialTheme.colorScheme.primary,
+                    testTag = "save_to_vault_option_${message.id}",
+                    onClick = onSaveToVaultClick,
+                )
+            }
             if (onSaveMediaClick != null) {
                 MessageSheetActionRow(
                     icon = Icons.Rounded.Download,
@@ -2871,6 +3152,15 @@ private fun MessageBubbleRow(
     onToggleVoicePlay: () -> Unit,
     onSeekVoice: (Float) -> Unit = {},
     onVotePoll: (Int?) -> Unit = {},
+    memberNames: Map<String, String> = emptyMap(),
+    onMakeTicTacToeMove: (Int) -> Unit = {},
+    onPlayTicTacToeAgain: () -> Unit = {},
+    onDropConnect4Column: (Int) -> Unit = {},
+    onPlayConnect4Again: () -> Unit = {},
+    onPickRpsMove: (String) -> Unit = {},
+    onPlayRpsAgain: () -> Unit = {},
+    onAnswerTriviaQuiz: (Int) -> Unit = {},
+    onNextTriviaQuiz: () -> Unit = {},
 ) {
     val strings = rememberAppStrings()
     val haptic = LocalHapticFeedback.current
@@ -2939,7 +3229,8 @@ private fun MessageBubbleRow(
                             msgType != MessageType.VIDEO &&
                             msgType != MessageType.FILE &&
                             msgType != MessageType.CALL_LOG &&
-                            msgType != MessageType.POLL
+                            msgType != MessageType.POLL &&
+                            msgType != MessageType.GAME
                         ) {
                             onOpenActions()
                         }
@@ -2981,6 +3272,15 @@ private fun MessageBubbleRow(
                             onToggleVoicePlay = onToggleVoicePlay,
                             onSeekVoice = onSeekVoice,
                             onVotePoll = onVotePoll,
+                            memberNames = memberNames,
+                            onMakeTicTacToeMove = onMakeTicTacToeMove,
+                            onPlayTicTacToeAgain = onPlayTicTacToeAgain,
+                            onDropConnect4Column = onDropConnect4Column,
+                            onPlayConnect4Again = onPlayConnect4Again,
+                            onPickRpsMove = onPickRpsMove,
+                            onPlayRpsAgain = onPlayRpsAgain,
+                            onAnswerTriviaQuiz = onAnswerTriviaQuiz,
+                            onNextTriviaQuiz = onNextTriviaQuiz,
                         )
                     }
                 }
@@ -3021,6 +3321,15 @@ private fun MessageBubbleRow(
                         onToggleVoicePlay = onToggleVoicePlay,
                         onSeekVoice = onSeekVoice,
                         onVotePoll = onVotePoll,
+                        memberNames = memberNames,
+                        onMakeTicTacToeMove = onMakeTicTacToeMove,
+                        onPlayTicTacToeAgain = onPlayTicTacToeAgain,
+                        onDropConnect4Column = onDropConnect4Column,
+                        onPlayConnect4Again = onPlayConnect4Again,
+                        onPickRpsMove = onPickRpsMove,
+                        onPlayRpsAgain = onPlayRpsAgain,
+                        onAnswerTriviaQuiz = onAnswerTriviaQuiz,
+                        onNextTriviaQuiz = onNextTriviaQuiz,
                     )
                 }
             }
@@ -3101,6 +3410,15 @@ private fun MessageBubbleInner(
     onToggleVoicePlay: () -> Unit,
     onSeekVoice: (Float) -> Unit = {},
     onVotePoll: (Int?) -> Unit = {},
+    memberNames: Map<String, String> = emptyMap(),
+    onMakeTicTacToeMove: (Int) -> Unit = {},
+    onPlayTicTacToeAgain: () -> Unit = {},
+    onDropConnect4Column: (Int) -> Unit = {},
+    onPlayConnect4Again: () -> Unit = {},
+    onPickRpsMove: (String) -> Unit = {},
+    onPlayRpsAgain: () -> Unit = {},
+    onAnswerTriviaQuiz: (Int) -> Unit = {},
+    onNextTriviaQuiz: () -> Unit = {},
 ) {
     val strings = rememberAppStrings()
     val textColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
@@ -3239,6 +3557,49 @@ private fun MessageBubbleInner(
                     currentUserId = currentUserId,
                     isMine = isMine,
                     onVote = onVotePoll,
+                )
+            }
+
+            msgType == MessageType.GAME && message.isTicTacToeGame() -> {
+                com.example.ui.components.TicTacToeMessageContent(
+                    message = message,
+                    currentUserId = currentUserId,
+                    memberNames = memberNames,
+                    isMine = isMine,
+                    onMakeMove = onMakeTicTacToeMove,
+                    onPlayAgain = onPlayTicTacToeAgain,
+                )
+            }
+
+            msgType == MessageType.GAME && message.isConnectFourGame() -> {
+                ConnectFourMessageContent(
+                    message = message,
+                    currentUserId = currentUserId,
+                    memberNames = memberNames,
+                    isMine = isMine,
+                    onDropColumn = onDropConnect4Column,
+                    onPlayAgain = onPlayConnect4Again,
+                )
+            }
+
+            msgType == MessageType.GAME && message.isRpsGame() -> {
+                RpsMessageContent(
+                    message = message,
+                    currentUserId = currentUserId,
+                    memberNames = memberNames,
+                    isMine = isMine,
+                    onPickMove = onPickRpsMove,
+                    onPlayAgain = onPlayRpsAgain,
+                )
+            }
+
+            msgType == MessageType.GAME && message.isTriviaQuizGame() -> {
+                TriviaQuizMessageContent(
+                    message = message,
+                    currentUserId = currentUserId,
+                    isMine = isMine,
+                    onSelectOption = onAnswerTriviaQuiz,
+                    onNextQuestion = onNextTriviaQuiz,
                 )
             }
 

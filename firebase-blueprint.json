@@ -200,7 +200,7 @@
         },
         "lastMessageType": {
           "type": "string",
-          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log", "poll"],
+          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log", "poll", "game"],
           "description": "Optional type of the most recent message."
         },
         "lastMessageSenderId": {
@@ -333,7 +333,7 @@
         },
         "messageType": {
           "type": "string",
-          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log", "poll"],
+          "enum": ["text", "image", "voice", "video", "file", "temp_note", "call_log", "poll", "game"],
           "description": "Optional message type (defaults to text)."
         },
         "mediaData": {
@@ -397,6 +397,41 @@
           "type": "object",
           "description": "Optional map of participant UID to selected poll option index."
         },
+        "gameKind": {
+          "type": "string",
+          "enum": ["ttt", "connect4", "rps", "quiz"],
+          "description": "Optional mini-game subtype when messageType is game (defaults to ttt)."
+        },
+        "gameBoard": {
+          "type": "string",
+          "description": "Optional 9-char (Tic-Tac-Toe) or 42-char (Connect Four) board string ('X', 'O', '_')."
+        },
+        "gameXUid": {
+          "type": "string",
+          "description": "Optional UID of the player using X / Red."
+        },
+        "gameOUid": {
+          "type": "string",
+          "description": "Optional UID of the player using O / Yellow (empty string until claimed in group chat)."
+        },
+        "gameTurn": {
+          "type": "string",
+          "enum": ["X", "O", "DONE"],
+          "description": "Optional active turn indicator for Tic-Tac-Toe or Connect Four."
+        },
+        "gameWinner": {
+          "type": "string",
+          "enum": ["", "X", "O", "DRAW"],
+          "description": "Optional winner outcome for Tic-Tac-Toe or Connect Four."
+        },
+        "gamePicks": {
+          "type": "object",
+          "description": "Optional per-UID map of locked picks for Rock-Paper-Scissors ('R'/'P'/'S') or Trivia Quiz ('0'..'3')."
+        },
+        "gameQuizAnswer": {
+          "type": "integer",
+          "description": "Optional 0-based correct option index (0..3) for Trivia Quiz duel messages."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -404,6 +439,41 @@
         }
       },
       "required": ["conversationId", "senderId", "senderName", "text", "memberUids", "reactions", "createdAt"]
+    },
+    "SavedNote": {
+      "title": "SavedNote",
+      "description": "Personal owner-only note, link, or forwarded message saved inside Saved Messages Vault.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Saved note body (1 to 2000 characters)."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["note", "link", "reminder"],
+          "description": "Optional note category badge."
+        },
+        "sourceSenderName": {
+          "type": "string",
+          "description": "Optional original sender name if saved from a chat message."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the note is pinned to the top of the vault."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved note was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved note was last updated."
+        }
+      },
+      "required": ["text", "createdAt", "updatedAt"]
     },
     "VoiceCall": {
       "title": "VoiceCall",
@@ -643,6 +713,10 @@
     "/users/{userId}/contacts/{contactUid}": {
       "schema": { "$ref": "#/entities/Contact" },
       "description": "User's saved friends list."
+    },
+    "/users/{userId}/savedNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/SavedNote" },
+      "description": "Owner-only personal Saved Messages Vault notes."
     },
     "/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },

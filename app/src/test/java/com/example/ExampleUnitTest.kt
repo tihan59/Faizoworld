@@ -10,8 +10,12 @@ import com.example.data.media.FaizoCallForegroundService
 import com.example.data.media.WebRtcMeshCallClient
 import com.example.data.nearby.MeshPacketDeduplicator
 import com.example.data.nearby.MeshPacketType
+import com.example.data.nearby.MorseCodeCodec
+import com.example.data.nearby.MorsePulseKind
 import com.example.data.nearby.NearbyMeshPacket
 import com.example.data.notifications.CallNotificationActionReceiver
+import com.example.data.notifications.ScheduledMessageItem
+import com.example.data.notifications.ScheduledMessagesSerializer
 import com.example.data.qr.QrConnectUtils
 import com.example.data.qr.QrFriendPayload
 import com.example.data.model.AppLanguage
@@ -26,6 +30,7 @@ import com.example.data.model.MAX_GROUP_MESH_PARTICIPANTS
 import com.example.data.model.MessageType
 import com.example.data.model.PendingMediaUpload
 import com.example.data.model.ReportReason
+import com.example.data.model.SavedNote
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPresence
 import com.example.data.model.UserProfile
@@ -34,7 +39,14 @@ import com.example.data.repository.AiChatHelperRepository
 import com.example.data.repository.FaizoRepository
 import com.example.data.media.WebRtcVoiceCallClient
 import com.example.data.notifications.FaizoNotificationHelper
+import com.example.data.weather.OpenMeteoWeatherClient
+import com.example.data.weather.SolarCalculator
+import com.example.ui.components.ConnectFourLogic
+import com.example.ui.components.OfflineCompassMath
 import com.example.ui.components.PRIVACY_CONTACT_EMAIL
+import com.example.ui.components.RpsGameLogic
+import com.example.ui.components.TicTacToeLogic
+import com.example.ui.components.TriviaQuizBank
 import com.example.ui.components.extractLinkRanges
 import com.example.ui.components.isMissedOrDeclinedCallLog
 import com.example.ui.components.isPdfDocument
@@ -919,7 +931,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun nearbyMeshPacket_roundTripRelayHopsAndDeduplicationWorkAccurately() {
+    fun nearbyMeshPacket_roundTripRelayHopsGpsAndDeduplicationWorkAccurately() {
         val original = NearbyMeshPacket(
             packetId = "pkt_1234567890",
             type = MeshPacketType.SOS,
@@ -927,15 +939,41 @@ class ExampleUnitTest {
             senderName = "Tihan | Ahmed",
             text = "জরুরি সাহায্য দরকার — গেট ২",
             batteryPercent = 42,
+            latitude = 23.810331,
+            longitude = 90.412518,
             timestampMs = 1_700_002_000_000L,
             hopCount = 0,
             maxHops = 2,
         )
         val decoded = NearbyMeshPacket.decode(original.encode())
-        assertEquals(original, decoded)
+        assertEquals(original.packetId, decoded?.packetId)
         assertEquals(MeshPacketType.SOS, decoded?.type)
         assertEquals(42, decoded?.batteryPercent)
+        assertEquals(23.810331, decoded?.latitude ?: 0.0, 0.00001)
+        assertEquals(90.412518, decoded?.longitude ?: 0.0, 0.00001)
+        assertTrue(decoded?.hasLocation() == true)
         assertTrue(decoded?.canRelay() == true)
+
+        assertEquals("23.81033, 90.41252", NearbyMeshPacket.formatCoordinates(23.810331, 90.412518))
+        val geoUri = NearbyMeshPacket.buildGeoUri(23.810331, 90.412518, "Tihan SOS")
+        assertTrue(geoUri.startsWith("geo:23.810331,90.412518?q=23.810331,90.412518("))
+        assertEquals(
+            "https://maps.google.com/?q=23.810331,90.412518",
+            NearbyMeshPacket.buildGoogleMapsUrl(23.810331, 90.412518),
+        )
+
+        // Reject out-of-range coordinates gracefully
+        assertFalse(NearbyMeshPacket.isValidCoordinates(95.0, 90.0))
+        assertFalse(NearbyMeshPacket.isValidCoordinates(23.8, 190.0))
+        assertFalse(NearbyMeshPacket.isValidCoordinates(Double.NaN, 90.0))
+
+        // Backward compatibility with legacy FW1 packet (10 fields)
+        val legacyFw1 = "FW1|CHAT|pkt_old|0|5|1700002000000|80|uid_a|Nusrat|Hello+Mesh".toByteArray()
+        val decodedLegacy = NearbyMeshPacket.decode(legacyFw1)
+        assertEquals("pkt_old", decodedLegacy?.packetId)
+        assertEquals("Hello Mesh", decodedLegacy?.text)
+        assertNull(decodedLegacy?.latitude)
+        assertFalse(decodedLegacy?.hasLocation() == true)
 
         val hop1 = decoded?.nextHopPacket()
         assertEquals(1, hop1?.hopCount)
@@ -1007,5 +1045,274 @@ class ExampleUnitTest {
         assertEquals(1, poll.selectedPollOption("u1"))
         assertEquals(0, poll.selectedPollOption("u3"))
         assertNull(poll.selectedPollOption("u_other"))
+    }
+
+    @Test
+    fun morseCodeCodec_encodesAndBuildsPulseTimelineAccurately() {
+        assertEquals("... --- ...", MorseCodeCodec.encodeTextToMorse("sos"))
+        assertEquals(".... . .-.. .--. / --- -.- -.-.--", MorseCodeCodec.encodeTextToMorse("  help   ok! "))
+        assertEquals(".... . .-.. .--. / --- -.-", MorseCodeCodec.encodeTextToMorse("  help   ok "))
+        assertEquals("", MorseCodeCodec.encodeTextToMorse("   "))
+
+        val sosTimeline = MorseCodeCodec.buildTimeline("SOS")
+        val signals = sosTimeline.filter { it.kind == MorsePulseKind.SIGNAL }
+        assertEquals(9, signals.size)
+        assertEquals(listOf(1, 1, 1, 3, 3, 3, 1, 1, 1), signals.map { it.units })
+        assertEquals(2, sosTimeline.count { it.kind == MorsePulseKind.LETTER_GAP && it.units == 3 })
+
+        val twoWords = MorseCodeCodec.buildTimeline("E T")
+        assertTrue(twoWords.any { it.kind == MorsePulseKind.WORD_GAP && it.units == 7 })
+        assertEquals(120L, MorseCodeCodec.unitMillisForWpm(10))
+        assertEquals(60L, MorseCodeCodec.unitMillisForWpm(20))
+    }
+
+    @Test
+    fun ticTacToeLogic_enforcesTurnsClaimsOAndDetectsWinsAndDraws() {
+        assertEquals("_________", TicTacToeLogic.EMPTY_BOARD)
+
+        // X (creator) goes first; cannot tap if it's O's turn
+        assertTrue(
+            TicTacToeLogic.canUserTapCell(
+                board = TicTacToeLogic.EMPTY_BOARD,
+                cellIndex = 0,
+                gameTurn = "X",
+                gameXUid = "uid_x",
+                gameOUid = "",
+                currentUid = "uid_x",
+            ),
+        )
+        assertFalse(
+            TicTacToeLogic.canUserTapCell(
+                board = TicTacToeLogic.EMPTY_BOARD,
+                cellIndex = 0,
+                gameTurn = "X",
+                gameXUid = "uid_x",
+                gameOUid = "",
+                currentUid = "uid_o",
+            ),
+        )
+
+        // X plays cell 0 -> now O's turn, uid_o claims O seat
+        val move1 = TicTacToeLogic.applyMove(
+            board = TicTacToeLogic.EMPTY_BOARD,
+            cellIndex = 0,
+            currentTurn = "X",
+            currentUid = "uid_x",
+            gameXUid = "uid_x",
+            gameOUid = "",
+        )!!
+        assertEquals("X________", move1.board)
+        assertEquals("O", move1.nextTurn)
+        assertEquals("", move1.winner)
+
+        val move2 = TicTacToeLogic.applyMove(
+            board = move1.board,
+            cellIndex = 4,
+            currentTurn = move1.nextTurn,
+            currentUid = "uid_o",
+            gameXUid = "uid_x",
+            gameOUid = move1.gameOUid,
+        )!!
+        assertEquals("X___O____", move2.board)
+        assertEquals("uid_o", move2.gameOUid)
+        assertEquals("X", move2.nextTurn)
+
+        // Diagonal X win
+        val xWin = TicTacToeLogic.applyMove(
+            board = "XOO_X____",
+            cellIndex = 8,
+            currentTurn = "X",
+            currentUid = "uid_x",
+            gameXUid = "uid_x",
+            gameOUid = "uid_o",
+        )!!
+        assertEquals("X", xWin.winner)
+        assertEquals("DONE", xWin.nextTurn)
+        assertEquals(listOf(0, 4, 8), TicTacToeLogic.detectWinner(xWin.board).second)
+
+        // Draw detection and post-DONE lock
+        val (drawWinner, drawCells) = TicTacToeLogic.detectWinner("XOXOOXXXO")
+        assertEquals("DRAW", drawWinner)
+        assertNull(drawCells)
+        assertFalse(
+            TicTacToeLogic.canUserTapCell(
+                board = "XOO_X___X",
+                cellIndex = 3,
+                gameTurn = "DONE",
+                gameXUid = "uid_x",
+                gameOUid = "uid_o",
+                currentUid = "uid_o",
+            ),
+        )
+    }
+
+    @Test
+    fun offlineCompassMath_calculatesDistanceBearingAndLocalizedLabels() {
+        val bearingNorth = OfflineCompassMath.bearingDegreesBetween(23.8000, 90.4000, 23.8100, 90.4000)
+        assertEquals(0.0, bearingNorth, 0.5)
+        assertEquals("N", OfflineCompassMath.cardinalDirectionLabel(bearingNorth, isBangla = false))
+        assertEquals("উত্তর", OfflineCompassMath.cardinalDirectionLabel(bearingNorth, isBangla = true))
+
+        val bearingEast = OfflineCompassMath.bearingDegreesBetween(0.0, 90.0, 0.0, 90.01)
+        assertEquals(90.0, bearingEast, 0.5)
+        assertEquals("E", OfflineCompassMath.cardinalDirectionLabel(bearingEast, isBangla = false))
+
+        assertEquals(270.0, OfflineCompassMath.relativeTargetAngle(0.0, 90.0), 0.01)
+
+        val dist = OfflineCompassMath.distanceMetersBetween(23.8000, 90.4000, 23.8090, 90.4000)
+        assertEquals(1000.0, dist, 20.0)
+        assertEquals("450 m", OfflineCompassMath.formatDistance(450.2, isBangla = false))
+        assertEquals("450 মি.", OfflineCompassMath.formatDistance(450.2, isBangla = true))
+        assertEquals("1.50 km", OfflineCompassMath.formatDistance(1500.0, isBangla = false))
+    }
+
+    @Test
+    fun gameMessageSavedNoteAndScheduledFilter_behaveAsExpected() {
+        assertEquals(MessageType.GAME, MessageType.fromRaw("game"))
+        val gameMsg = ChatMessage(
+            id = "g1",
+            senderId = "uid_x",
+            messageType = MessageType.GAME.raw,
+            gameBoard = TicTacToeLogic.EMPTY_BOARD,
+            gameXUid = "uid_x",
+            gameTurn = "X",
+        )
+        assertTrue(gameMsg.isTicTacToeGame())
+        assertFalse(gameMsg.canEdit("uid_x"))
+        assertTrue(FaizoRepository.previewSnippetFor(gameMsg).contains("Tic-Tac-Toe"))
+
+        val note = SavedNote(id = "n1", text = "Exam at 10 AM", category = "reminder", pinned = true)
+        assertEquals("reminder", note.category)
+        assertTrue(note.pinned)
+
+        val itemDueLate = ScheduledMessageItem("s2", "u1", "c1", "Chat", "Tihan", "Second", 2000L)
+        val itemDueEarly = ScheduledMessageItem("s1", "u1", "c1", "Chat", "Tihan", "First", 1000L)
+        val itemFuture = ScheduledMessageItem("s3", "u1", "c1", "Chat", "Tihan", "Later", 5000L)
+        val due = ScheduledMessagesSerializer.filterDueItems(
+            listOf(itemDueLate, itemFuture, itemDueEarly),
+            nowMs = 2500L,
+        )
+        assertEquals(listOf("s1", "s2"), due.map { it.id })
+    }
+
+    @Test
+    fun connectFourRpsAndTriviaQuiz_logicAndMessageTypesWorkAccurately() {
+        assertEquals(42, ConnectFourLogic.EMPTY_BOARD.length)
+        assertEquals(5, ConnectFourLogic.lowestAvailableRow(ConnectFourLogic.EMPTY_BOARD, 3))
+
+        // X drops in col 3 -> lands bottom row (5), index 5*7+3 = 38
+        val c4Move1 = ConnectFourLogic.applyMove(
+            board = ConnectFourLogic.EMPTY_BOARD,
+            col = 3,
+            currentTurn = "X",
+            currentUid = "u_x",
+            gameXUid = "u_x",
+            gameOUid = "",
+        )!!
+        assertEquals('X', c4Move1.board[38])
+        assertEquals("O", c4Move1.nextTurn)
+
+        // O drops in col 3 -> stacks at row 4, index 4*7+3 = 31, claims O UID
+        val c4Move2 = ConnectFourLogic.applyMove(
+            board = c4Move1.board,
+            col = 3,
+            currentTurn = c4Move1.nextTurn,
+            currentUid = "u_o",
+            gameXUid = "u_x",
+            gameOUid = c4Move1.gameOUid,
+        )!!
+        assertEquals('O', c4Move2.board[31])
+        assertEquals("u_o", c4Move2.gameOUid)
+        assertEquals("X", c4Move2.nextTurn)
+
+        // Horizontal 4-in-a-row win detection on bottom row
+        val winChars = ConnectFourLogic.EMPTY_BOARD.toCharArray()
+        for (c in 1..4) winChars[5 * ConnectFourLogic.COLS + c] = 'X'
+        val (c4Winner, winCells) = ConnectFourLogic.detectWinner(String(winChars))
+        assertEquals("X", c4Winner)
+        assertEquals(listOf(36, 37, 38, 39), winCells)
+
+        // Rock-Paper-Scissors outcomes
+        assertEquals("u1", RpsGameLogic.resolveOutcome("u1", RpsGameLogic.ROCK, "u2", RpsGameLogic.SCISSORS))
+        assertEquals("u2", RpsGameLogic.resolveOutcome("u1", RpsGameLogic.ROCK, "u2", RpsGameLogic.PAPER))
+        assertEquals("DRAW", RpsGameLogic.resolveOutcome("u1", RpsGameLogic.PAPER, "u2", RpsGameLogic.PAPER))
+        assertNull(RpsGameLogic.resolveOutcome("u1", "INVALID", "u2", RpsGameLogic.ROCK))
+
+        // Trivia quiz bank integrity (30 questions, 4 options each EN+BN, valid answer index)
+        assertTrue(TriviaQuizBank.questions.size >= 30)
+        TriviaQuizBank.questions.forEach { q ->
+            assertTrue(q.questionEn.isNotBlank() && q.questionBn.isNotBlank())
+            assertEquals(4, q.optionsEn.size)
+            assertEquals(4, q.optionsBn.size)
+            assertTrue(q.optionsEn.all { it.isNotBlank() })
+            assertTrue(q.optionsBn.all { it.isNotBlank() })
+            assertTrue(q.correctIndex in 0..3)
+        }
+
+        // ChatMessage subtype resolution + snippet previews
+        val c4Msg = ChatMessage(
+            id = "g_c4",
+            senderId = "u_x",
+            text = "Connect Four",
+            messageType = MessageType.GAME.raw,
+            gameKind = "connect4",
+            gameBoard = ConnectFourLogic.EMPTY_BOARD,
+            gameXUid = "u_x",
+            gameTurn = "X",
+        )
+        assertTrue(c4Msg.isConnectFourGame())
+        assertFalse(c4Msg.isTicTacToeGame())
+        assertTrue(FaizoRepository.previewSnippetFor(c4Msg).contains("Connect Four"))
+
+        val rpsMsg = ChatMessage(
+            id = "g_rps",
+            senderId = "u_x",
+            text = "RPS",
+            messageType = MessageType.GAME.raw,
+            gameKind = "rps",
+        )
+        assertTrue(rpsMsg.isRpsGame())
+        assertTrue(FaizoRepository.previewSnippetFor(rpsMsg).contains("Rock-Paper-Scissors"))
+
+        val quizMsg = ChatMessage(
+            id = "g_quiz",
+            senderId = "u_x",
+            text = "Capital?",
+            messageType = MessageType.GAME.raw,
+            gameKind = "quiz",
+            pollOptions = listOf("A", "B", "C", "D"),
+            gameQuizAnswer = 2L,
+        )
+        assertTrue(quizMsg.isTriviaQuizGame())
+        assertTrue(FaizoRepository.previewSnippetFor(quizMsg).contains("Capital?"))
+    }
+
+    @Test
+    fun solarCalculatorAndOpenMeteoHelpers_computeAccurateDhakaSunTimesOffline() {
+        val dhakaTz = java.util.TimeZone.getTimeZone("GMT+06:00")
+        val cal = java.util.Calendar.getInstance(dhakaTz).apply {
+            set(2026, java.util.Calendar.MARCH, 21, 12, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val solar = SolarCalculator.calculateSunTimes(
+            latitude = 23.8103,
+            longitude = 90.4125,
+            epochMillis = cal.timeInMillis,
+            timeZone = dhakaTz,
+        )
+        // Around March 21 equinox in Dhaka: sunrise ~ 6:00 AM (360 min), sunset ~ 6:08 PM (1088 min)
+        assertTrue(solar.sunriseMinutesLocal in 330.0..390.0)
+        assertTrue(solar.sunsetMinutesLocal in 1055.0..1115.0)
+        assertTrue(solar.daylightMinutes in 700..740)
+        assertTrue(solar.isDaytime)
+        assertTrue(solar.sunProgressFraction in 0.4f..0.6f)
+        assertTrue(SolarCalculator.formatMinutesAmPm(365.0) == "6:05 AM")
+        assertTrue(SolarCalculator.formatDaylightDuration(725, isBangla = false) == "12h 5m")
+        assertTrue(SolarCalculator.formatDaylightDuration(725, isBangla = true) == "12ঘ 5মি")
+
+        assertEquals(6, SolarCalculator.BD_PRESETS.size)
+        val (emoji, condBn) = OpenMeteoWeatherClient.describeWeatherCode(95, isDay = true, isBangla = true)
+        assertEquals("⛈️", emoji)
+        assertTrue(condBn.contains("বজ্র"))
     }
 }

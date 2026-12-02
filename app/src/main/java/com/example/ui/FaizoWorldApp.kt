@@ -109,6 +109,7 @@ import com.example.data.model.ThemeMode
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.notifications.FaizoNotificationHelper
+import com.example.data.notifications.ScheduledMessagesStore
 import com.example.data.repository.AiChatHelperRepository
 import com.example.data.repository.FaizoRepository
 import com.example.security.BiometricLockHelper
@@ -129,6 +130,7 @@ import com.example.ui.screens.NewChatChooserSheet
 import com.example.ui.screens.PhoneOnboardingScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SPLASH_DURATION_MS
+import com.example.ui.screens.SavedNotesScreen
 import com.example.ui.theme.FaizoWorldTheme
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.rememberAppStrings
@@ -155,6 +157,7 @@ const val ROUTE_HOME = "home"
 const val ROUTE_CHATS = "chats"
 const val ROUTE_PROFILE = "profile"
 const val ROUTE_NEARBY_WALKIE = "nearby_walkie"
+const val ROUTE_SAVED_VAULT = "saved_vault"
 const val ROUTE_CHAT_DETAIL =
     "chat/{conversationId}?highlightMessageId={highlightMessageId}&autoAcceptCallId={autoAcceptCallId}&openCallId={openCallId}&openCallSeq={openCallSeq}"
 
@@ -749,6 +752,7 @@ private fun MainShell(
         null
     }
 
+    val repository = remember(context) { FaizoRepository(context.applicationContext) }
     val chatsVm: ChatsViewModel = viewModel(
         key = "chats_$uid",
         factory = viewModelFactory {
@@ -975,6 +979,27 @@ private fun MainShell(
         appLanguage = appLanguage,
     )
 
+    val scheduledChanges by ScheduledMessagesStore.changes.collectAsStateWithLifecycle()
+    LaunchedEffect(uid, scheduledChanges) {
+        while (true) {
+            if (Firebase.auth.currentUser?.uid == uid) {
+                val due = ScheduledMessagesStore.dueItemsForUser(context.applicationContext, uid)
+                due.forEach { item ->
+                    val sent = repository.sendScheduledMessage(
+                        conversationId = item.conversationId,
+                        senderName = item.senderName,
+                        rawText = item.text,
+                        clientMessageId = "sched_${item.id}",
+                    )
+                    if (sent.isSuccess) {
+                        ScheduledMessagesStore.remove(context.applicationContext, uid, item.id)
+                    }
+                }
+            }
+            delay(15_000L)
+        }
+    }
+
     val openConversation: (String) -> Unit = { convId ->
         navController.navigate(chatDetailRoute(convId))
     }
@@ -1174,6 +1199,11 @@ private fun MainShell(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenSavedVault = {
+                                navController.navigate(ROUTE_SAVED_VAULT) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onOpenMyQr = { showMyQrDialog = true },
                             onOpenScanQr = { showQrScannerDialog = true },
                         )
@@ -1182,6 +1212,14 @@ private fun MainShell(
                     composable(ROUTE_NEARBY_WALKIE) {
                         NearbyWalkieTalkieScreen(
                             currentUser = currentUser,
+                            onNavigateBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_SAVED_VAULT) {
+                        SavedNotesScreen(
+                            repository = repository,
+                            currentUserId = uid,
                             onNavigateBack = { navController.popBackStack() },
                         )
                     }
@@ -1195,6 +1233,11 @@ private fun MainShell(
                             onNewChatClick = { showChooserSheet = true },
                             onFindFriendsClick = { showFindFriendsSheet = true },
                             onCreateGroupClick = { showCreateGroupSheet = true },
+                            onOpenSavedVault = {
+                                navController.navigate(ROUTE_SAVED_VAULT) {
+                                    launchSingleTop = true
+                                }
+                            },
                         )
                     }
 

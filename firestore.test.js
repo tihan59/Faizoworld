@@ -1563,3 +1563,294 @@ test("Poll messages enforce valid options, empty initial votes, per-UID vote sco
   );
 });
 
+test("Tic-Tac-Toe game messages enforce initial board, turn-based updates, and non-member/cheater denial", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 4000);
+  const convId = "conv_game_direct";
+
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).set({
+      type: "direct",
+      title: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberColorIndices: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+      lastMessageText: "Tic-Tac-Toe",
+      lastMessageType: "game",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: now,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+      createdBy: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reject pre-filled board on create
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("game_bad_1").set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Tic-Tac-Toe",
+      messageType: "game",
+      gameBoard: "X________",
+      gameXUid: ALICE_UID,
+      gameOUid: BOB_UID,
+      gameTurn: "X",
+      gameWinner: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  const gameRef = aliceDb.collection("conversations").doc(convId).collection("messages").doc("game_valid_1");
+  await assertSucceeds(
+    gameRef.set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Tic-Tac-Toe",
+      messageType: "game",
+      gameBoard: "_________",
+      gameXUid: ALICE_UID,
+      gameOUid: BOB_UID,
+      gameTurn: "X",
+      gameWinner: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  // Reject Bob playing out of turn when turn is X
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("game_valid_1").update({
+      gameBoard: "O________",
+      gameOUid: BOB_UID,
+      gameTurn: "X",
+      gameWinner: "",
+    })
+  );
+
+  // Alice plays X -> turn switches to O
+  await assertSucceeds(
+    gameRef.update({
+      gameBoard: "X________",
+      gameOUid: BOB_UID,
+      gameTurn: "O",
+      gameWinner: "",
+    })
+  );
+
+  // Bob plays O -> turn switches to X
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("game_valid_1").update({
+      gameBoard: "X___O____",
+      gameOUid: BOB_UID,
+      gameTurn: "X",
+      gameWinner: "",
+    })
+  );
+
+  // Non-member Charlie cannot touch game
+  await assertFails(
+    charlieDb.collection("conversations").doc(convId).collection("messages").doc("game_valid_1").update({
+      gameBoard: "XX__O____",
+      gameOUid: BOB_UID,
+      gameTurn: "O",
+      gameWinner: "",
+    })
+  );
+});
+
+test("Personal savedNotes subcollection enforces strict owner-only read, create, update, delete", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+  const noteRef = aliceDb.collection("users").doc(ALICE_UID).collection("savedNotes").doc("note_1");
+
+  await assertSucceeds(
+    noteRef.set({
+      text: "Emergency gate pass #4412",
+      category: "note",
+      pinned: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("savedNotes").get());
+  await assertSucceeds(
+    noteRef.update({
+      pinned: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cross-user read/write denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("savedNotes").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("savedNotes").doc("note_1").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("savedNotes").doc("note_hack").set({
+      text: "Tampered",
+      category: "note",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(noteRef.delete());
+});
+
+test("In-chat Connect Four, Rock-Paper-Scissors, and Trivia Quiz rules enforcement", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 4000);
+  const convId = "group_arcade_test";
+
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).set({
+      type: "group",
+      title: "Arcade Group",
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob", [CHARLIE_UID]: "Charlie" },
+      memberColorIndices: { [ALICE_UID]: 0, [BOB_UID]: 1, [CHARLIE_UID]: 2 },
+      lastMessageText: "Games!",
+      lastMessageType: "game",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: now,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1, [CHARLIE_UID]: 1 },
+      createdBy: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // --- 1. Connect Four (42-char board, turn-based) ---
+  const emptyC4 = "_".repeat(42);
+  const c4Ref = aliceDb.collection("conversations").doc(convId).collection("messages").doc("c4_1");
+  await assertSucceeds(
+    c4Ref.set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Connect Four",
+      messageType: "game",
+      gameKind: "connect4",
+      gameBoard: emptyC4,
+      gameXUid: ALICE_UID,
+      gameOUid: "",
+      gameTurn: "X",
+      gameWinner: "",
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  // Reject Connect4 morphing into 9-char board
+  await assertFails(
+    c4Ref.update({
+      gameBoard: "X________",
+      gameOUid: "",
+      gameTurn: "O",
+      gameWinner: "",
+    })
+  );
+
+  // Alice drops at bottom row (index 38)
+  const afterAliceC4 = "_".repeat(38) + "X" + "_".repeat(3);
+  await assertSucceeds(
+    c4Ref.update({
+      gameBoard: afterAliceC4,
+      gameOUid: "",
+      gameTurn: "O",
+      gameWinner: "",
+    })
+  );
+
+  // Bob claims O and drops at index 37
+  const afterBobC4 = "_".repeat(37) + "OX" + "_".repeat(3);
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("c4_1").update({
+      gameBoard: afterBobC4,
+      gameOUid: BOB_UID,
+      gameTurn: "X",
+      gameWinner: "",
+    })
+  );
+
+  // --- 2. Rock-Paper-Scissors (write-once picks, max 2 players) ---
+  const rpsRef = aliceDb.collection("conversations").doc(convId).collection("messages").doc("rps_1");
+  await assertSucceeds(
+    rpsRef.set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Rock-Paper-Scissors",
+      messageType: "game",
+      gameKind: "rps",
+      gamePicks: {},
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  // Alice locks 'R'
+  await assertSucceeds(rpsRef.update({ [`gamePicks.${ALICE_UID}`]: "R" }));
+  // Alice cannot change her pick after locking
+  await assertFails(rpsRef.update({ [`gamePicks.${ALICE_UID}`]: "P" }));
+  // Bob locks 'S'
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("rps_1")
+      .update({ [`gamePicks.${BOB_UID}`]: "S" })
+  );
+  // 3rd player Charlie rejected once 2 picks exist
+  await assertFails(
+    charlieDb.collection("conversations").doc(convId).collection("messages").doc("rps_1")
+      .update({ [`gamePicks.${CHARLIE_UID}`]: "P" })
+  );
+
+  // --- 3. Bilingual Trivia Quiz Duel (immutable answer & write-once per UID) ---
+  const quizRef = aliceDb.collection("conversations").doc(convId).collection("messages").doc("quiz_1");
+  await assertSucceeds(
+    quizRef.set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Which river flows beside Dhaka?",
+      messageType: "game",
+      gameKind: "quiz",
+      pollOptions: ["Padma", "Buriganga", "Meghna", "Jamuna"],
+      gameQuizAnswer: 1,
+      gamePicks: {},
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      reactions: {},
+      createdAt: now,
+    })
+  );
+
+  // Bob picks option '1'
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("quiz_1")
+      .update({ [`gamePicks.${BOB_UID}`]: "1" })
+  );
+  // Bob cannot overwrite his quiz answer or tamper gameQuizAnswer
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("quiz_1")
+      .update({ [`gamePicks.${BOB_UID}`]: "2" })
+  );
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("quiz_1")
+      .update({ gameQuizAnswer: 0 })
+  );
+});
+
+
+

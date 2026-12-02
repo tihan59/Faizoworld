@@ -2,6 +2,7 @@ package com.example.data.nearby
 
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.UUID
 
 enum class MeshPacketType {
@@ -16,6 +17,8 @@ data class NearbyMeshPacket(
     val senderName: String,
     val text: String,
     val batteryPercent: Int? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val timestampMs: Long = System.currentTimeMillis(),
     val hopCount: Int = 0,
     val maxHops: Int = DEFAULT_MAX_HOPS,
@@ -27,9 +30,13 @@ data class NearbyMeshPacket(
         return copy(hopCount = hopCount + 1)
     }
 
+    fun hasLocation(): Boolean = isValidCoordinates(latitude, longitude)
+
     fun encode(): ByteArray {
+        val validLat = if (isValidCoordinates(latitude, longitude)) latitude else null
+        val validLon = if (isValidCoordinates(latitude, longitude)) longitude else null
         val parts = listOf(
-            WIRE_VERSION,
+            WIRE_VERSION_V2,
             type.name,
             urlEncode(packetId),
             hopCount.toString(),
@@ -39,12 +46,15 @@ data class NearbyMeshPacket(
             urlEncode(senderUid.take(64)),
             urlEncode(senderName.take(40)),
             urlEncode(text.take(800)),
+            validLat?.let { String.format(Locale.US, "%.6f", it) }.orEmpty(),
+            validLon?.let { String.format(Locale.US, "%.6f", it) }.orEmpty(),
         )
         return parts.joinToString(FIELD_DELIMITER).toByteArray(Charsets.UTF_8)
     }
 
     companion object {
         const val WIRE_VERSION = "FW1"
+        const val WIRE_VERSION_V2 = "FW2"
         const val DEFAULT_MAX_HOPS = 5
         private const val FIELD_DELIMITER = "|"
 
@@ -54,11 +64,36 @@ data class NearbyMeshPacket(
         private fun urlDecode(value: String): String =
             URLDecoder.decode(value, Charsets.UTF_8.name())
 
+        fun isValidCoordinates(lat: Double?, lon: Double?): Boolean {
+            if (lat == null || lon == null) return false
+            if (!lat.isFinite() || !lon.isFinite()) return false
+            return lat in -90.0..90.0 && lon in -180.0..180.0
+        }
+
+        fun formatCoordinates(lat: Double, lon: Double): String =
+            String.format(Locale.US, "%.5f, %.5f", lat, lon)
+
+        fun buildGeoUri(lat: Double, lon: Double, label: String = "SOS Location"): String {
+            val latStr = String.format(Locale.US, "%.6f", lat)
+            val lonStr = String.format(Locale.US, "%.6f", lon)
+            val encodedLabel = urlEncode(label.take(60).ifBlank { "SOS Location" })
+            return "geo:$latStr,$lonStr?q=$latStr,$lonStr($encodedLabel)"
+        }
+
+        fun buildGoogleMapsUrl(lat: Double, lon: Double): String {
+            val latStr = String.format(Locale.US, "%.6f", lat)
+            val lonStr = String.format(Locale.US, "%.6f", lon)
+            return "https://maps.google.com/?q=$latStr,$lonStr"
+        }
+
         fun decode(bytes: ByteArray): NearbyMeshPacket? {
             if (bytes.isEmpty() || bytes.size > 8192) return null
             val raw = runCatching { bytes.toString(Charsets.UTF_8) }.getOrNull() ?: return null
             val parts = raw.split(FIELD_DELIMITER)
-            if (parts.size != 10 || parts[0] != WIRE_VERSION) return null
+            val isV1 = parts.size == 10 && parts[0] == WIRE_VERSION
+            val isV2 = parts.size == 12 && parts[0] == WIRE_VERSION_V2
+            if (!isV1 && !isV2) return null
+
             val type = MeshPacketType.entries.firstOrNull { it.name == parts[1] } ?: return null
             val packetId = runCatching { urlDecode(parts[2]) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
             val hopCount = parts[3].toIntOrNull()?.coerceIn(0, 20) ?: return null
@@ -71,6 +106,10 @@ data class NearbyMeshPacket(
             val text = runCatching { urlDecode(parts[9]) }.getOrNull().orEmpty().trim()
             if (senderUid.isBlank() || text.isBlank()) return null
 
+            val parsedLat = if (isV2 && parts[10].isNotBlank()) parts[10].toDoubleOrNull() else null
+            val parsedLon = if (isV2 && parts[11].isNotBlank()) parts[11].toDoubleOrNull() else null
+            val coordsValid = isValidCoordinates(parsedLat, parsedLon)
+
             return NearbyMeshPacket(
                 packetId = packetId,
                 type = type,
@@ -78,6 +117,8 @@ data class NearbyMeshPacket(
                 senderName = senderName,
                 text = text,
                 batteryPercent = batteryPercent,
+                latitude = if (coordsValid) parsedLat else null,
+                longitude = if (coordsValid) parsedLon else null,
                 timestampMs = timestampMs,
                 hopCount = hopCount,
                 maxHops = maxHops,

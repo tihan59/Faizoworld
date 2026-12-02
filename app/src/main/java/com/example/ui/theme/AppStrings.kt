@@ -454,6 +454,12 @@ interface AppStrings {
     val sosTorchStrobeOff: String
     val sosAlertBannerTitle: String
     val sosDismissAlert: String
+    val sosAttachGpsTitle: String
+    val sosGpsReadyLabel: String
+    val sosGpsPermissionMissing: String
+    val sosGrantGpsBtn: String
+    val sosOpenInMapAction: String
+    val sosCoordsCopiedNotice: String
 
     // QR Instant Friend Connect
     val qrConnectCardTitle: String
@@ -494,6 +500,113 @@ interface AppStrings {
     val drawClearAction: String
     val drawDoneAction: String
     val drawAddTextPlaceholder: String
+
+    // Nearby File Drop, Offline Compass Radar & Morse Signal
+    val nearbySendFileAction: String
+    val nearbyFileTransferring: String
+    val nearbyFileOpenAction: String
+    val compassRadarAction: String
+    val compassRadarTitle: String
+    val compassTargetPrefix: String
+    val compassWaitingGps: String
+    val compassNoSensorHint: String
+    val compassDistanceAway: String
+    val morseSignalAction: String
+    val morseDialogTitle: String
+    val morseInputLabel: String
+    val morsePlaySoundToggle: String
+    val morseLoopToggle: String
+    val morseSpeedLabel: String
+    val morseStartBtn: String
+    val morseStopBtn: String
+    val morseNoFlashNotice: String
+
+    // In-Chat Tic-Tac-Toe, Personal Saved Messages Vault & Scheduled Messages
+    val attachTicTacToeLabel: String
+    val ticTacToeTitle: String
+    val ticTacToeYourTurn: String
+    val ticTacToeWaitingTurn: String
+    val ticTacToeTapToJoin: String
+    val ticTacToeYouWon: String
+    val ticTacToeYouLost: String
+    val ticTacToeWinnerPrefix: String
+    val ticTacToeDraw: String
+    val ticTacToePlayAgain: String
+    val savedVaultTitle: String
+    val savedVaultSubtitle: String
+    val savedVaultNotePlaceholder: String
+    val savedVaultEmptyTitle: String
+    val savedVaultEmptySubtitle: String
+    val saveToVaultAction: String
+    val savedToVaultNotice: String
+    val savedVaultCategoryNote: String
+    val savedVaultCategoryLink: String
+    val savedVaultCategoryReminder: String
+    val attachScheduleLabel: String
+    val scheduleDialogTitle: String
+    val scheduleTextLabel: String
+    val schedulePreset15Min: String
+    val schedulePreset1Hour: String
+    val schedulePresetEvening: String
+    val schedulePresetMorning: String
+    val schedulePickCustomTime: String
+    val scheduleConfirmBtn: String
+    val scheduleSavedNotice: String
+    val scheduleBannerPrefix: String
+    val scheduleSendNowBtn: String
+
+    // Blank Doodle & Sketch Pad (#2)
+    val attachDoodleLabel: String
+    val doodlePadTitle: String
+    val doodleBgWhite: String
+    val doodleBgCream: String
+    val doodleBgDark: String
+    val doodleBgSky: String
+    val doodleEraserLabel: String
+    val doodleSendBtn: String
+    val doodleEmptyHint: String
+
+    // Mini Games Hub: Connect Four, Rock-Paper-Scissors, Bilingual Trivia Quiz (#4)
+    val attachGamesHubLabel: String
+    val gamesPickerTitle: String
+    val connect4Title: String
+    val connect4Subtitle: String
+    val connect4RedLabel: String
+    val connect4YellowLabel: String
+    val connect4TapCol: String
+    val rpsTitle: String
+    val rpsSubtitle: String
+    val rpsRock: String
+    val rpsPaper: String
+    val rpsScissors: String
+    val rpsLockedWait: String
+    val rpsTapToPlay: String
+    val rpsTie: String
+    val quizTitle: String
+    val quizSubtitle: String
+    val quizNextLabel: String
+    val quizCorrect: String
+    val quizWrong: String
+    val quizAnsweredCountSuffix: String
+
+    // Live Weather & Offline GPS Sunrise/Sunset (#6)
+    val weatherCardTitle: String
+    val weatherLoading: String
+    val weatherOfflineCached: String
+    val weatherSolarOnlyNote: String
+    val weatherSunriseLabel: String
+    val weatherSunsetLabel: String
+    val weatherDaylightLabel: String
+    val weatherHumidityLabel: String
+    val weatherWindLabel: String
+    val weatherFeelsLikeLabel: String
+    val weatherRainChanceLabel: String
+    val weatherUseGpsBtn: String
+    val weatherRefreshBtn: String
+    val weatherCityPickerLabel: String
+    val weatherForecastLabel: String
+    val weatherCopySummaryBtn: String
+    val weatherCopiedNotice: String
 }
 
 private object EnglishAppStrings : AppStrings {
@@ -924,6 +1037,12 @@ private object EnglishAppStrings : AppStrings {
     override val sosTorchStrobeOff = "Flash Strobe"
     override val sosAlertBannerTitle = "SOS EMERGENCY ALERT"
     override val sosDismissAlert = "Dismiss"
+    override val sosAttachGpsTitle = "Include Offline GPS Location"
+    override val sosGpsReadyLabel = "Uses device GPS satellite signal (works without internet)."
+    override val sosGpsPermissionMissing = "Allow GPS Location permission to attach exact coordinates to SOS."
+    override val sosGrantGpsBtn = "Allow GPS"
+    override val sosOpenInMapAction = "Open in Map"
+    override val sosCoordsCopiedNotice = "GPS coordinates copied"
 
     override val qrConnectCardTitle = "QR Instant Connect"
     override val qrConnectCardSubtitle = "Show your FaizoWorld QR code or scan a friend's QR to start chatting instantly."
@@ -961,6 +1080,108 @@ private object EnglishAppStrings : AppStrings {
     override val drawClearAction = "Clear"
     override val drawDoneAction = "Apply"
     override val drawAddTextPlaceholder = "Optional label on photo..."
+
+    override val nearbySendFileAction = "Send File / PDF"
+    override val nearbyFileTransferring = "Transferring offline file..."
+    override val nearbyFileOpenAction = "Tap to open"
+    override val compassRadarAction = "Radar"
+    override val compassRadarTitle = "Offline Compass Radar"
+    override val compassTargetPrefix = "Target"
+    override val compassWaitingGps = "Waiting for your GPS fix..."
+    override val compassNoSensorHint = "No compass sensor detected; using GPS bearing"
+    override val compassDistanceAway = "away"
+    override val morseSignalAction = "Morse"
+    override val morseDialogTitle = "Morse Code Flashlight & Beep"
+    override val morseInputLabel = "Message (A-Z, 0-9)"
+    override val morsePlaySoundToggle = "Play beep sound"
+    override val morseLoopToggle = "Repeat continuously"
+    override val morseSpeedLabel = "Speed"
+    override val morseStartBtn = "Transmit Morse"
+    override val morseStopBtn = "Stop Signal"
+    override val morseNoFlashNotice = "No camera flash detected — blinking screen & beep"
+
+    override val attachTicTacToeLabel = "Play Tic-Tac-Toe"
+    override val ticTacToeTitle = "Tic-Tac-Toe"
+    override val ticTacToeYourTurn = "Your turn"
+    override val ticTacToeWaitingTurn = "Opponent's turn"
+    override val ticTacToeTapToJoin = "Tap any square to join as O"
+    override val ticTacToeYouWon = "You won!"
+    override val ticTacToeYouLost = "You lost"
+    override val ticTacToeWinnerPrefix = "Winner:"
+    override val ticTacToeDraw = "Match Draw!"
+    override val ticTacToePlayAgain = "Play Again"
+    override val savedVaultTitle = "Saved Messages"
+    override val savedVaultSubtitle = "Private cloud vault for quick notes, links, and important messages."
+    override val savedVaultNotePlaceholder = "Write a private note, link, or reminder..."
+    override val savedVaultEmptyTitle = "Your Saved Vault is empty"
+    override val savedVaultEmptySubtitle = "Save important messages from any chat or write private notes synced to your account."
+    override val saveToVaultAction = "Save to Vault"
+    override val savedToVaultNotice = "Saved to your Vault"
+    override val savedVaultCategoryNote = "Note"
+    override val savedVaultCategoryLink = "Link"
+    override val savedVaultCategoryReminder = "Reminder"
+    override val attachScheduleLabel = "Schedule Message"
+    override val scheduleDialogTitle = "Schedule Message"
+    override val scheduleTextLabel = "Message to send later"
+    override val schedulePreset15Min = "In 15 min"
+    override val schedulePreset1Hour = "In 1 hour"
+    override val schedulePresetEvening = "Tonight 9 PM"
+    override val schedulePresetMorning = "Tomorrow 9 AM"
+    override val schedulePickCustomTime = "Pick Date & Time"
+    override val scheduleConfirmBtn = "Schedule"
+    override val scheduleSavedNotice = "Message scheduled"
+    override val scheduleBannerPrefix = "scheduled"
+    override val scheduleSendNowBtn = "Send Now"
+
+    override val attachDoodleLabel = "Draw / Doodle Pad"
+    override val doodlePadTitle = "Freehand Sketch Pad"
+    override val doodleBgWhite = "White"
+    override val doodleBgCream = "Cream"
+    override val doodleBgDark = "Board"
+    override val doodleBgSky = "Sky"
+    override val doodleEraserLabel = "Eraser"
+    override val doodleSendBtn = "Send Doodle"
+    override val doodleEmptyHint = "Draw something with your finger first"
+
+    override val attachGamesHubLabel = "Mini Games & Quiz"
+    override val gamesPickerTitle = "In-Chat Mini Games & Quiz"
+    override val connect4Title = "Connect Four (4-in-a-Row)"
+    override val connect4Subtitle = "Drop discs into columns to connect 4 first"
+    override val connect4RedLabel = "Red"
+    override val connect4YellowLabel = "Yellow"
+    override val connect4TapCol = "Tap any column to drop"
+    override val rpsTitle = "Rock • Paper • Scissors"
+    override val rpsSubtitle = "Secret picks revealed once both players lock in"
+    override val rpsRock = "Rock"
+    override val rpsPaper = "Paper"
+    override val rpsScissors = "Scissors"
+    override val rpsLockedWait = "Locked in! Waiting for opponent..."
+    override val rpsTapToPlay = "Pick your move secretly:"
+    override val rpsTie = "It's a Tie!"
+    override val quizTitle = "Trivia Quiz Duel"
+    override val quizSubtitle = "Challenge friends with fun BD & world trivia"
+    override val quizNextLabel = "New Question"
+    override val quizCorrect = "Correct!"
+    override val quizWrong = "Not quite!"
+    override val quizAnsweredCountSuffix = "answered"
+
+    override val weatherCardTitle = "Live Weather & Sun"
+    override val weatherLoading = "Updating forecast..."
+    override val weatherOfflineCached = "Saved offline"
+    override val weatherSolarOnlyNote = "Offline astronomical solar times active"
+    override val weatherSunriseLabel = "Sunrise"
+    override val weatherSunsetLabel = "Sunset"
+    override val weatherDaylightLabel = "Daylight"
+    override val weatherHumidityLabel = "Humidity"
+    override val weatherWindLabel = "Wind"
+    override val weatherFeelsLikeLabel = "Feels like"
+    override val weatherRainChanceLabel = "Rain"
+    override val weatherUseGpsBtn = "My GPS"
+    override val weatherRefreshBtn = "Refresh"
+    override val weatherCityPickerLabel = "Choose Bangladesh City or GPS"
+    override val weatherForecastLabel = "4-Day Outlook"
+    override val weatherCopySummaryBtn = "Copy Weather"
+    override val weatherCopiedNotice = "Weather summary copied"
 }
 
 private object BanglaAppStrings : AppStrings {
@@ -1391,6 +1612,12 @@ private object BanglaAppStrings : AppStrings {
     override val sosTorchStrobeOff = "ফ্ল্যাশ সিগন্যাল"
     override val sosAlertBannerTitle = "জরুরি SOS বিপদ সংকেত"
     override val sosDismissAlert = "বন্ধ করুন"
+    override val sosAttachGpsTitle = "অফলাইন GPS লোকেশন যোগ করুন"
+    override val sosGpsReadyLabel = "ফোনের GPS স্যাটেলাইট ব্যবহার করবে (ইন্টারনেট ছাড়াই কাজ করে)।"
+    override val sosGpsPermissionMissing = "SOS-এ সঠিক লোকেশন পাঠাতে ফোনের GPS অনুমতি দিন।"
+    override val sosGrantGpsBtn = "GPS অনুমতি দিন"
+    override val sosOpenInMapAction = "ম্যাপে দেখুন"
+    override val sosCoordsCopiedNotice = "GPS লোকেশন কপি হয়েছে"
 
     override val qrConnectCardTitle = "QR দিয়ে দ্রুত যুক্ত হোন"
     override val qrConnectCardSubtitle = "আপনার FaizoWorld QR কোড দেখান অথবা বন্ধুর QR স্ক্যান করে সাথে সাথে চ্যাট শুরু করুন।"
@@ -1428,4 +1655,106 @@ private object BanglaAppStrings : AppStrings {
     override val drawClearAction = "মুছুন"
     override val drawDoneAction = "সেভ করুন"
     override val drawAddTextPlaceholder = "ছবির ওপর ছোট লেখা (ঐচ্ছিক)..."
+
+    override val nearbySendFileAction = "ফাইল / PDF"
+    override val nearbyFileTransferring = "অফলাইনে ফাইল যাচ্ছে..."
+    override val nearbyFileOpenAction = "খুলতে ট্যাপ করুন"
+    override val compassRadarAction = "কম্পাস রাডার"
+    override val compassRadarTitle = "অফলাইন কম্পাস রাডার"
+    override val compassTargetPrefix = "লক্ষ্য"
+    override val compassWaitingGps = "আপনার GPS সিগন্যাল খুঁজছে..."
+    override val compassNoSensorHint = "কম্পাস সেন্সর নেই; GPS দিক দেখানো হচ্ছে"
+    override val compassDistanceAway = "দূরে"
+    override val morseSignalAction = "মর্স"
+    override val morseDialogTitle = "মর্স কোড ফ্ল্যাশ ও বিপার"
+    override val morseInputLabel = "মেসেজ (A-Z, 0-9)"
+    override val morsePlaySoundToggle = "বিপ সাউন্ড চালান"
+    override val morseLoopToggle = "বারবার চালাতে থাকুন"
+    override val morseSpeedLabel = "গতি"
+    override val morseStartBtn = "মর্স সিগন্যাল চালান"
+    override val morseStopBtn = "সিগন্যাল থামান"
+    override val morseNoFlashNotice = "ক্যামেরা ফ্ল্যাশ নেই — স্ক্রিন ও বিপ দিয়ে চলছে"
+
+    override val attachTicTacToeLabel = "কাটাকুটি গেম (Tic-Tac-Toe)"
+    override val ticTacToeTitle = "কাটাকুটি গেম"
+    override val ticTacToeYourTurn = "আপনার চাল"
+    override val ticTacToeWaitingTurn = "প্রতিপক্ষের চাল"
+    override val ticTacToeTapToJoin = "O হয়ে খেলতে ঘরে ট্যাপ করুন"
+    override val ticTacToeYouWon = "আপনি জিতেছেন!"
+    override val ticTacToeYouLost = "হেরে গেছেন"
+    override val ticTacToeWinnerPrefix = "বিজয়ী:"
+    override val ticTacToeDraw = "ম্যাচ ড্র হয়েছে!"
+    override val ticTacToePlayAgain = "আবার খেলুন"
+    override val savedVaultTitle = "সেভড মেসেজ ভল্ট"
+    override val savedVaultSubtitle = "জরুরি লেখা, লিংক ও মেসেজ সেভ রাখার আপনার ব্যক্তিগত ক্লাউড নোটপ্যাড।"
+    override val savedVaultNotePlaceholder = "ব্যক্তিগত নোট, লিংক বা রিমাইন্ডার লিখুন..."
+    override val savedVaultEmptyTitle = "আপনার সেভড ভল্ট এখনো খালি"
+    override val savedVaultEmptySubtitle = "যেকোনো চ্যাট থেকে জরুরি মেসেজ সেভ করুন বা ব্যক্তিগত নোট লিখে রাখুন।"
+    override val saveToVaultAction = "ভল্টে সেভ করুন"
+    override val savedToVaultNotice = "আপনার ভল্টে সেভ হয়েছে"
+    override val savedVaultCategoryNote = "নোট"
+    override val savedVaultCategoryLink = "লিংক"
+    override val savedVaultCategoryReminder = "রিমাইন্ডার"
+    override val attachScheduleLabel = "শিডিউল মেসেজ"
+    override val scheduleDialogTitle = "সময় সেট করে মেসেজ পাঠান"
+    override val scheduleTextLabel = "পরে পাঠানোর মেসেজ"
+    override val schedulePreset15Min = "১৫ মিনিট পর"
+    override val schedulePreset1Hour = "১ ঘণ্টা পর"
+    override val schedulePresetEvening = "আজ রাত ৯টা"
+    override val schedulePresetMorning = "কাল সকাল ৯টা"
+    override val schedulePickCustomTime = "তারিখ ও সময় বাছুন"
+    override val scheduleConfirmBtn = "শিডিউল করুন"
+    override val scheduleSavedNotice = "মেসেজ শিডিউল করা হয়েছে"
+    override val scheduleBannerPrefix = "টি শিডিউলড"
+    override val scheduleSendNowBtn = "এখনই পাঠান"
+
+    override val attachDoodleLabel = "ড্রয়িং / স্কেচ প্যাড"
+    override val doodlePadTitle = "ফ্রিহ্যান্ড ড্রয়িং প্যাড"
+    override val doodleBgWhite = "সাদা"
+    override val doodleBgCream = "ক্রিম"
+    override val doodleBgDark = "বোর্ড"
+    override val doodleBgSky = "আকাশ"
+    override val doodleEraserLabel = "ইরেজার"
+    override val doodleSendBtn = "ড্রয়িং পাঠান"
+    override val doodleEmptyHint = "পাঠানোর আগে আঙুল দিয়ে কিছু আঁকুন"
+
+    override val attachGamesHubLabel = "মিনি গেম ও কুইজ"
+    override val gamesPickerTitle = "চ্যাটের ভেতর গেম ও কুইজ"
+    override val connect4Title = "কানেক্ট ফোর (৪-ইন-আ-রো)"
+    override val connect4Subtitle = "টানা ৪টি রঙের গুটি মেলালেই জয়"
+    override val connect4RedLabel = "লাল"
+    override val connect4YellowLabel = "হলুদ"
+    override val connect4TapCol = "গুটি ফেলতে কলামে ট্যাপ করুন"
+    override val rpsTitle = "পাথর • কাগজ • কাঁচি"
+    override val rpsSubtitle = "দুজনই বাছাই করলে একসাথে ফলাফল দেখাবে"
+    override val rpsRock = "পাথর"
+    override val rpsPaper = "কাগজ"
+    override val rpsScissors = "কাঁচি"
+    override val rpsLockedWait = "লক হয়েছে! প্রতিপক্ষের জন্য অপেক্ষা..."
+    override val rpsTapToPlay = "গোপনে আপনার চাল বাছুন:"
+    override val rpsTie = "সমান সমান (টাই)!"
+    override val quizTitle = "ট্রিভিয়া কুইজ চ্যালেঞ্জ"
+    override val quizSubtitle = "দেশ ও বিশ্বের মজার কুইজ দিয়ে বন্ধুদের চ্যালেঞ্জ করুন"
+    override val quizNextLabel = "আরেকটি প্রশ্ন"
+    override val quizCorrect = "সঠিক উত্তর!"
+    override val quizWrong = "ভুল হয়েছে!"
+    override val quizAnsweredCountSuffix = "জন উত্তর দিয়েছে"
+
+    override val weatherCardTitle = "আবহাওয়া ও সূর্যোদয়-সূর্যাস্ত"
+    override val weatherLoading = "তথ্য আপডেট হচ্ছে..."
+    override val weatherOfflineCached = "অফলাইন সেভড"
+    override val weatherSolarOnlyNote = "ইন্টারনেট ছাড়াই GPS সূর্যোদয়-সূর্যাস্ত চালু আছে"
+    override val weatherSunriseLabel = "সূর্যোদয়"
+    override val weatherSunsetLabel = "সূর্যাস্ত"
+    override val weatherDaylightLabel = "দিনের আলো"
+    override val weatherHumidityLabel = "আর্দ্রতা"
+    override val weatherWindLabel = "বাতাস"
+    override val weatherFeelsLikeLabel = "অনুভূত"
+    override val weatherRainChanceLabel = "বৃষ্টি"
+    override val weatherUseGpsBtn = "আমার GPS"
+    override val weatherRefreshBtn = "রিফ্রেশ"
+    override val weatherCityPickerLabel = "শহর বাছুন অথবা GPS ব্যবহার করুন"
+    override val weatherForecastLabel = "৪ দিনের পূর্বাভাস"
+    override val weatherCopySummaryBtn = "রিপোর্ট কপি"
+    override val weatherCopiedNotice = "আবহাওয়ার সারাংশ কপি হয়েছে"
 }

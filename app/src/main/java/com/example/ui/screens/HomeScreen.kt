@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PersonSearch
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.UserProfile
+import com.example.ui.components.HomeWeatherSolarSection
 import com.example.ui.components.SoftElevatedCard
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.SuccessEmerald
@@ -63,6 +65,7 @@ fun HomeScreen(
     onOpenInviteOthers: () -> Unit,
     onOpenChatsTab: () -> Unit,
     onOpenNearbyWalkie: () -> Unit = {},
+    onOpenSavedVault: () -> Unit = {},
     onOpenMyQr: () -> Unit = {},
     onOpenScanQr: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -182,6 +185,10 @@ fun HomeScreen(
             }
 
             item {
+                HomeWeatherSolarSection()
+            }
+
+            item {
                 Text(
                     text = strings.featuresHeading,
                     style = MaterialTheme.typography.titleMedium,
@@ -200,6 +207,19 @@ fun HomeScreen(
                     accentColor = Color(0xFF0EA5E9),
                     testTag = "feature_nearby_mesh_card",
                     onClick = onOpenNearbyWalkie,
+                )
+            }
+
+            item {
+                FeatureActionCard(
+                    icon = Icons.Rounded.Bookmark,
+                    title = strings.savedVaultTitle,
+                    subtitle = strings.savedVaultSubtitle,
+                    badgeText = strings.availableBadge,
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    accentColor = Color(0xFF7C3AED),
+                    testTag = "feature_saved_vault_card",
+                    onClick = onOpenSavedVault,
                 )
             }
 

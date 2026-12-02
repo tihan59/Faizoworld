@@ -75,7 +75,7 @@ service cloud.firestore {
              data.memberColorIndices is map && data.memberColorIndices.size() >= 2 && data.memberColorIndices.size() <= 25 &&
              (!('memberAvatarData' in data) || (data.memberAvatarData is map && data.memberAvatarData.size() <= 25)) &&
              data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
-             (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll'])) &&
+             (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game'])) &&
              data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
              data.unreadCounts is map && data.unreadCounts.size() <= 25 &&
              (!('lastReadAt' in data) || (data.lastReadAt is map && data.lastReadAt.size() <= 25)) &&
@@ -151,7 +151,7 @@ service cloud.firestore {
               data.memberUids[0] is string &&
               data.reactions is map && data.reactions.size() <= 25 &&
               (!('starredBy' in data) || (data.starredBy is map && data.starredBy.size() <= 25)) &&
-              (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll'])) &&
+              (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game'])) &&
               (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 550000)) &&
               (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 86400)) &&
               (!('fileName' in data) || (data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140)) &&
@@ -164,7 +164,34 @@ service cloud.firestore {
               (!('ttlSeconds' in data) || (data.ttlSeconds is int && data.ttlSeconds >= 10 && data.ttlSeconds <= 86400)) &&
               (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() >= 2 && data.pollOptions.size() <= 6 && data.pollOptions[0] is string && data.pollOptions[0].size() >= 1 && data.pollOptions[0].size() <= 80 && data.pollOptions[1] is string && data.pollOptions[1].size() >= 1 && data.pollOptions[1].size() <= 80)) &&
               (data.get('messageType', 'text') != 'poll' || ('pollOptions' in data)) &&
-              (!('pollVotes' in data) || (data.pollVotes is map && data.pollVotes.size() <= 25));
+              (!('pollVotes' in data) || (data.pollVotes is map && data.pollVotes.size() <= 25)) &&
+              (!('gameKind' in data) || (data.gameKind is string && data.gameKind in ['ttt', 'connect4', 'rps', 'quiz'])) &&
+              (!('gameBoard' in data) || (data.gameBoard is string && (data.gameBoard.matches('^[XO_]{9}$') || data.gameBoard.matches('^[XO_]{42}$')))) &&
+              (!('gameXUid' in data) || (data.gameXUid is string && data.gameXUid.size() >= 1 && data.gameXUid.size() <= 128)) &&
+              (!('gameOUid' in data) || (data.gameOUid is string && data.gameOUid.size() <= 128)) &&
+              (!('gameTurn' in data) || (data.gameTurn is string && data.gameTurn in ['X', 'O', 'DONE'])) &&
+              (!('gameWinner' in data) || (data.gameWinner is string && data.gameWinner in ['', 'X', 'O', 'DRAW'])) &&
+              (!('gamePicks' in data) || (data.gamePicks is map && data.gamePicks.size() <= 25)) &&
+              (!('gameQuizAnswer' in data) || (data.gameQuizAnswer is int && data.gameQuizAnswer >= 0 && data.gameQuizAnswer <= 3)) &&
+              (data.get('messageType', 'text') != 'game' || (
+                (data.get('gameKind', 'ttt') == 'ttt' &&
+                 ('gameBoard' in data) && data.gameBoard.matches('^[XO_]{9}$') &&
+                 ('gameXUid' in data) && ('gameOUid' in data) && ('gameTurn' in data)) ||
+                (data.get('gameKind', 'ttt') == 'connect4' &&
+                 ('gameBoard' in data) && data.gameBoard.matches('^[XO_]{42}$') &&
+                 ('gameXUid' in data) && ('gameOUid' in data) && ('gameTurn' in data)) ||
+                (data.get('gameKind', 'ttt') == 'rps') ||
+                (data.get('gameKind', 'ttt') == 'quiz' &&
+                 ('pollOptions' in data) && data.pollOptions.size() == 4 &&
+                 ('gameQuizAnswer' in data))
+              ));
+    }
+
+    function isValidSavedNote(data) {
+      return data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             (!('category' in data) || (data.category is string && data.category in ['note', 'link', 'reminder'])) &&
+             (!('sourceSenderName' in data) || (data.sourceSenderName is string && data.sourceSenderName.size() <= 50)) &&
+             (!('pinned' in data) || data.pinned is bool);
     }
 
     function isValidCall(data) {
@@ -295,6 +322,31 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['token', 'platform', 'updatedAt']);
 
         allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(deviceId);
+      }
+
+      // Personal Saved Messages / Quick Notes Vault (Owner-Only)
+      match /savedNotes/{noteId} {
+        allow get: if isSignedIn() && request.auth.uid == userId && isValidId(noteId);
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(noteId) &&
+                         isValidSavedNote(incoming()) &&
+                         incoming().keys().hasAll(['text', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['text', 'category', 'sourceSenderName', 'pinned', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow update: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(noteId) &&
+                         isValidSavedNote(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'category', 'pinned', 'updatedAt']);
+
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(noteId);
       }
     }
 
@@ -478,9 +530,26 @@ service cloud.firestore {
                            'replyToMessageId', 'replyToSenderName',
                            'replyToSnippet', 'forwardedFromName', 'editedAt', 'ttlSeconds',
                            'pollOptions', 'pollVotes',
+                           'gameKind', 'gameBoard', 'gameXUid', 'gameOUid', 'gameTurn', 'gameWinner', 'gamePicks', 'gameQuizAnswer',
                            'memberUids', 'reactions', 'createdAt'
                          ]) &&
                          (!('pollVotes' in incoming()) || incoming().pollVotes.size() == 0) &&
+                         (incoming().get('messageType', 'text') != 'game' || (
+                           (incoming().get('gameKind', 'ttt') == 'ttt' &&
+                            incoming().gameBoard == '_________' &&
+                            incoming().gameXUid == request.auth.uid &&
+                            incoming().gameTurn == 'X' &&
+                            (!('gameWinner' in incoming()) || incoming().gameWinner == '')) ||
+                           (incoming().get('gameKind', 'ttt') == 'connect4' &&
+                            incoming().gameBoard == '__________________________________________' &&
+                            incoming().gameXUid == request.auth.uid &&
+                            incoming().gameTurn == 'X' &&
+                            (!('gameWinner' in incoming()) || incoming().gameWinner == '')) ||
+                           (incoming().get('gameKind', 'ttt') == 'rps' &&
+                            (!('gamePicks' in incoming()) || incoming().gamePicks.size() == 0)) ||
+                           (incoming().get('gameKind', 'ttt') == 'quiz' &&
+                            (!('gamePicks' in incoming()) || incoming().gamePicks.size() == 0))
+                         )) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids &&
@@ -524,7 +593,43 @@ service cloud.firestore {
                             (!(request.auth.uid in incoming().pollVotes) ||
                              (incoming().pollVotes[request.auth.uid] is int &&
                               incoming().pollVotes[request.auth.uid] >= 0 &&
-                              incoming().pollVotes[request.auth.uid] < existing().pollOptions.size())))
+                              incoming().pollVotes[request.auth.uid] < existing().pollOptions.size()))) ||
+                           // Branch E: In-chat Mini-Games (Tic-Tac-Toe, Connect Four, Rock-Paper-Scissors, Trivia Quiz)
+                           (existing().get('messageType', 'text') == 'game' &&
+                            incoming().text == existing().text &&
+                            incoming().reactions == existing().reactions &&
+                            incoming().get('gameKind', 'ttt') == existing().get('gameKind', 'ttt') &&
+                            (
+                              (existing().get('gameKind', 'ttt') in ['ttt', 'connect4'] &&
+                               incoming().gameXUid == existing().gameXUid &&
+                               incoming().gameBoard.size() == existing().gameBoard.size() &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['gameBoard', 'gameOUid', 'gameTurn', 'gameWinner']) &&
+                               (
+                                 (existing().gameTurn == 'X' &&
+                                  request.auth.uid == existing().gameXUid &&
+                                  incoming().gameOUid == existing().gameOUid &&
+                                  incoming().gameTurn in ['O', 'DONE']) ||
+                                 (existing().gameTurn == 'O' &&
+                                  ((existing().gameOUid == '' && request.auth.uid != existing().gameXUid && incoming().gameOUid == request.auth.uid) ||
+                                   (existing().gameOUid == request.auth.uid && incoming().gameOUid == existing().gameOUid)) &&
+                                  incoming().gameTurn in ['X', 'DONE'])
+                               )) ||
+                              (existing().get('gameKind', 'ttt') == 'rps' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['gamePicks']) &&
+                               incoming().gamePicks.diff(existing().get('gamePicks', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+                               !(request.auth.uid in existing().get('gamePicks', {})) &&
+                               existing().get('gamePicks', {}).size() < 2 &&
+                               (request.auth.uid in incoming().gamePicks) &&
+                               incoming().gamePicks[request.auth.uid] in ['R', 'P', 'S']) ||
+                              (existing().get('gameKind', 'ttt') == 'quiz' &&
+                               incoming().get('pollOptions', []) == existing().get('pollOptions', []) &&
+                               incoming().gameQuizAnswer == existing().gameQuizAnswer &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['gamePicks']) &&
+                               incoming().gamePicks.diff(existing().get('gamePicks', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+                               !(request.auth.uid in existing().get('gamePicks', {})) &&
+                               (request.auth.uid in incoming().gamePicks) &&
+                               incoming().gamePicks[request.auth.uid] in ['0', '1', '2', '3'])
+                            ))
                          );
 
         allow delete: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && existing().senderId == request.auth.uid;

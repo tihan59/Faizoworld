@@ -1,12 +1,19 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -34,15 +41,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CellTower
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Sos
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.core.content.FileProvider
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +69,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -80,12 +96,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.UserProfile
+import com.example.data.nearby.NearbyMeshPacket
 import com.example.data.nearby.NearbyWalkieMeshManager
 import com.example.data.nearby.OfflineMeshMessage
+import com.example.ui.components.MorseSignalDialog
+import com.example.ui.components.OfflineCompassRadarDialog
 import com.example.ui.components.SoftElevatedCard
 import com.example.ui.theme.ErrorRose
 import com.example.ui.theme.SuccessEmerald
 import com.example.ui.theme.rememberAppStrings
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -112,19 +132,33 @@ fun NearbyWalkieTalkieScreen(
     val isTalkingPtt by manager.isTalkingPtt.collectAsStateWithLifecycle()
     val incomingVoiceSpeaker by manager.incomingVoiceSpeaker.collectAsStateWithLifecycle()
     val isTorchStrobeActive by manager.isTorchStrobeActive.collectAsStateWithLifecycle()
+    val activeFileTransferLabel by manager.activeFileTransferLabel.collectAsStateWithLifecycle()
     val statusMessage by manager.statusMessage.collectAsStateWithLifecycle()
+    val cachedGpsCoords by manager.cachedGpsCoords.collectAsStateWithLifecycle()
 
     var hasPermissions by remember {
         mutableStateOf(NearbyWalkieMeshManager.hasNearbyPermissions(context))
     }
+    var hasLocationPermission by remember {
+        mutableStateOf(NearbyWalkieMeshManager.hasLocationPermission(context))
+    }
+    var includeGpsInSos by remember { mutableStateOf(true) }
     var draftText by remember { mutableStateOf("") }
     var showSosDialog by remember { mutableStateOf(false) }
     var sosNoteInput by remember { mutableStateOf("") }
+    var showMorseDialog by remember { mutableStateOf(false) }
+    var compassTargetMessage by remember { mutableStateOf<OfflineMeshMessage?>(null) }
 
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    LaunchedEffect(showSosDialog, compassTargetMessage, hasLocationPermission) {
+        if ((showSosDialog || compassTargetMessage != null) && hasLocationPermission) {
+            manager.refreshOfflineGpsPreview()
         }
     }
 
@@ -137,11 +171,29 @@ fun NearbyWalkieTalkieScreen(
         }
     }
 
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        hasLocationPermission = NearbyWalkieMeshManager.hasLocationPermission(context)
+        if (hasLocationPermission) {
+            includeGpsInSos = true
+            manager.refreshOfflineGpsPreview()
+        }
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             manager.sendPhoto(currentUser.uid, currentUser.name, uri)
+        }
+    }
+
+    val documentDropLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            manager.sendOfflineFile(currentUser.uid, currentUser.name, uri)
         }
     }
 
@@ -182,6 +234,18 @@ fun NearbyWalkieTalkieScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showMorseDialog = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("morse_dialog_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = strings.morseSignalAction,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     IconButton(
                         onClick = { manager.toggleTorchStrobe() },
                         modifier = Modifier
@@ -264,7 +328,7 @@ fun NearbyWalkieTalkieScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         IconButton(
                             onClick = {
@@ -280,6 +344,19 @@ fun NearbyWalkieTalkieScreen(
                             Icon(
                                 imageVector = Icons.Rounded.PhotoLibrary,
                                 contentDescription = strings.nearbySendPhotoAction,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { documentDropLauncher.launch(arrayOf("*/*")) },
+                            enabled = connectedCount > 0,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("nearby_send_file_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AttachFile,
+                                contentDescription = strings.nearbySendFileAction,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
@@ -378,40 +455,177 @@ fun NearbyWalkieTalkieScreen(
                         .fillMaxWidth()
                         .testTag("sos_incoming_banner"),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${strings.sosAlertBannerTitle} • ${sos.senderName}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp),
                             )
-                            Text(
-                                text = sos.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White,
-                            )
-                            sos.batteryPercent?.let { bat ->
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Battery: $bat% • Hops: ${sos.hopCount}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    text = "${strings.sosAlertBannerTitle} • ${sos.senderName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
                                 )
+                                Text(
+                                    text = sos.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White,
+                                )
+                                sos.batteryPercent?.let { bat ->
+                                    Text(
+                                        text = "Battery: $bat% • Hops: ${sos.hopCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                    )
+                                }
+                            }
+                            TextButton(onClick = manager::dismissSosAlert) {
+                                Text(strings.sosDismissAlert, color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }
-                        TextButton(onClick = manager::dismissSosAlert) {
-                            Text(strings.sosDismissAlert, color = Color.White, fontWeight = FontWeight.Bold)
+
+                        if (sos.hasLocation()) {
+                            val lat = sos.latitude!!
+                            val lon = sos.longitude!!
+                            val coordsText = NearbyMeshPacket.formatCoordinates(lat, lon)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            copyCoordsToClipboard(context, coordsText, strings.sosCoordsCopiedNotice)
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocationOn,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = coordsText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = Color.White,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clickable { compassTargetMessage = sos }
+                                        .testTag("sos_banner_radar_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Explore,
+                                            contentDescription = null,
+                                            tint = ErrorRose,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = strings.compassRadarAction,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ErrorRose,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = Color.White,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clickable {
+                                            openSosLocationInMap(context, lat, lon, "SOS • ${sos.senderName}", strings.sosCoordsCopiedNotice)
+                                        }
+                                        .testTag("sos_banner_open_map_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Map,
+                                            contentDescription = null,
+                                            tint = ErrorRose,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = strings.sosOpenInMapAction,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ErrorRose,
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    }
+                }
+            }
+
+            activeFileTransferLabel?.let { transferName ->
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.AttachFile,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "${strings.nearbyFileTransferring} $transferName",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -556,7 +770,10 @@ fun NearbyWalkieTalkieScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    OfflineMeshMessageBubble(message = msg)
+                    OfflineMeshMessageBubble(
+                        message = msg,
+                        onOpenRadar = { compassTargetMessage = msg },
+                    )
                 }
             }
         }
@@ -587,6 +804,71 @@ fun NearbyWalkieTalkieScreen(
                             .fillMaxWidth()
                             .testTag("sos_note_input"),
                     )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocationOn,
+                                    contentDescription = null,
+                                    tint = if (hasLocationPermission) SuccessEmerald else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = strings.sosAttachGpsTitle,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = if (hasLocationPermission) {
+                                            cachedGpsCoords?.let { (lat, lon) ->
+                                                "GPS: ${NearbyMeshPacket.formatCoordinates(lat, lon)}"
+                                            } ?: strings.sosGpsReadyLabel
+                                        } else {
+                                            strings.sosGpsPermissionMissing
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (hasLocationPermission) {
+                                    Switch(
+                                        checked = includeGpsInSos,
+                                        onCheckedChange = { includeGpsInSos = it },
+                                        modifier = Modifier.testTag("sos_include_gps_switch"),
+                                    )
+                                }
+                            }
+                            if (!hasLocationPermission) {
+                                OutlinedButton(
+                                    onClick = {
+                                        locationPermissionLauncher.launch(NearbyWalkieMeshManager.locationPermissions())
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("sos_grant_location_button"),
+                                ) {
+                                    Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.sosGrantGpsBtn)
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -596,7 +878,12 @@ fun NearbyWalkieTalkieScreen(
                         if (!isMeshActive && hasPermissions) {
                             manager.startMesh(currentUser.name)
                         }
-                        manager.sendSosBeacon(currentUser.uid, currentUser.name, sosNoteInput)
+                        manager.sendSosBeacon(
+                            senderUid = currentUser.uid,
+                            senderName = currentUser.name,
+                            note = sosNoteInput,
+                            includeGpsLocation = includeGpsInSos && hasLocationPermission,
+                        )
                         sosNoteInput = ""
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ErrorRose),
@@ -612,16 +899,57 @@ fun NearbyWalkieTalkieScreen(
             },
         )
     }
+
+    if (showMorseDialog) {
+        MorseSignalDialog(onDismiss = { showMorseDialog = false })
+    }
+
+    compassTargetMessage?.takeIf { it.hasLocation() }?.let { targetMsg ->
+        val lat = targetMsg.latitude ?: return@let
+        val lon = targetMsg.longitude ?: return@let
+        OfflineCompassRadarDialog(
+            targetName = targetMsg.senderName,
+            targetLat = lat,
+            targetLon = lon,
+            cachedMyCoords = cachedGpsCoords,
+            hasLocationPermission = hasLocationPermission,
+            onRequestLocationPermission = {
+                locationPermissionLauncher.launch(NearbyWalkieMeshManager.locationPermissions())
+            },
+            onOpenInMap = {
+                openSosLocationInMap(
+                    context = context,
+                    lat = lat,
+                    lon = lon,
+                    label = "SOS • ${targetMsg.senderName}",
+                    copiedNotice = strings.sosCoordsCopiedNotice,
+                )
+            },
+            onDismiss = { compassTargetMessage = null },
+        )
+    }
 }
 
 @Composable
-private fun OfflineMeshMessageBubble(message: OfflineMeshMessage) {
+private fun OfflineMeshMessageBubble(
+    message: OfflineMeshMessage,
+    onOpenRadar: () -> Unit,
+) {
+    val context = LocalContext.current
+    val strings = rememberAppStrings()
     val timeText = remember(message.timestampMs) {
         SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(message.timestampMs))
     }
     val imgBitmap = remember(message.id, message.imageBytes) {
         message.imageBytes?.let { bytes ->
             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    val filePreviewBitmap = remember(message.id, message.localFilePath, message.mimeType) {
+        if (message.hasFile() && message.mimeType?.startsWith("image/") == true) {
+            runCatching { BitmapFactory.decodeFile(message.localFilePath)?.asImageBitmap() }.getOrNull()
+        } else {
+            null
         }
     }
 
@@ -679,12 +1007,137 @@ private fun OfflineMeshMessageBubble(message: OfflineMeshMessage) {
                             .height(170.dp)
                             .clip(RoundedCornerShape(12.dp)),
                     )
+                } else if (message.hasFile()) {
+                    val filePath = message.localFilePath!!
+                    val sizeLabel = formatBytesCompact(message.fileSizeBytes ?: 0L)
+                    if (filePreviewBitmap != null) {
+                        Image(
+                            bitmap = filePreviewBitmap,
+                            contentDescription = message.fileName ?: message.text,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { openNearbyDroppedFile(context, filePath, message.mimeType) },
+                        )
+                    }
+                    Surface(
+                        color = if (message.isMine) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openNearbyDroppedFile(context, filePath, message.mimeType) }
+                            .testTag("nearby_file_card_${message.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = if (message.isMine) Color.White else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = message.fileName ?: message.text,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (message.isMine) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "$sizeLabel • ${strings.nearbyFileOpenAction}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (message.isMine) Color.White.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 } else {
                     Text(
                         text = message.text,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (message.isMine || message.isSos) Color.White else MaterialTheme.colorScheme.onSurface,
                     )
+                }
+
+                if (message.hasLocation()) {
+                    val lat = message.latitude!!
+                    val lon = message.longitude!!
+                    val coordsText = NearbyMeshPacket.formatCoordinates(lat, lon)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    openSosLocationInMap(
+                                        context = context,
+                                        lat = lat,
+                                        lon = lon,
+                                        label = "SOS • ${message.senderName}",
+                                        copiedNotice = strings.sosCoordsCopiedNotice,
+                                    )
+                                }
+                                .testTag("sos_bubble_map_button_${message.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocationOn,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = coordsText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Surface(
+                            color = Color.White.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .clickable { onOpenRadar() }
+                                .testTag("sos_bubble_radar_button_${message.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Explore,
+                                    contentDescription = strings.compassRadarAction,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = strings.compassRadarAction,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(
@@ -718,4 +1171,65 @@ private fun OfflineMeshMessageBubble(message: OfflineMeshMessage) {
             }
         }
     }
+}
+
+private fun openNearbyDroppedFile(
+    context: Context,
+    filePath: String,
+    mimeType: String?,
+) {
+    val file = File(filePath)
+    if (!file.exists()) return
+    val uri = runCatching {
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.getOrNull() ?: return
+    val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: "*/*"
+    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, resolvedMime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    if (runCatching { context.startActivity(viewIntent) }.isFailure) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = resolvedMime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { context.startActivity(Intent.createChooser(shareIntent, file.name)) }
+    }
+}
+
+private fun formatBytesCompact(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${(bytes / 1024.0).toInt()} KB"
+        else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+}
+
+private fun openSosLocationInMap(
+    context: Context,
+    lat: Double,
+    lon: Double,
+    label: String,
+    copiedNotice: String,
+) {
+    val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse(NearbyMeshPacket.buildGeoUri(lat, lon, label)))
+    val openedGeo = runCatching { context.startActivity(geoIntent) }.isSuccess
+    if (!openedGeo) {
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(NearbyMeshPacket.buildGoogleMapsUrl(lat, lon)))
+        val openedWeb = runCatching { context.startActivity(webIntent) }.isSuccess
+        if (!openedWeb) {
+            copyCoordsToClipboard(context, NearbyMeshPacket.formatCoordinates(lat, lon), copiedNotice)
+        }
+    }
+}
+
+private fun copyCoordsToClipboard(
+    context: Context,
+    coordsText: String,
+    copiedNotice: String,
+) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboard?.setPrimaryClip(ClipData.newPlainText("GPS Coordinates", coordsText))
+    Toast.makeText(context, copiedNotice, Toast.LENGTH_SHORT).show()
 }

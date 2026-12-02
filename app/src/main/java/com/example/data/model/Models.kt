@@ -113,7 +113,8 @@ enum class MessageType(val raw: String) {
     FILE("file"),
     TEMP_NOTE("temp_note"),
     CALL_LOG("call_log"),
-    POLL("poll");
+    POLL("poll"),
+    GAME("game");
 
     companion object {
         fun fromRaw(raw: String?): MessageType =
@@ -299,6 +300,14 @@ data class ChatMessage(
     val starredBy: Map<String, Boolean> = emptyMap(),
     val pollOptions: List<String> = emptyList(),
     val pollVotes: Map<String, Long> = emptyMap(),
+    val gameKind: String? = null,
+    val gameBoard: String? = null,
+    val gameXUid: String? = null,
+    val gameOUid: String? = null,
+    val gameTurn: String? = null,
+    val gameWinner: String? = null,
+    val gamePicks: Map<String, String> = emptyMap(),
+    val gameQuizAnswer: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
     fun resolvedType(): MessageType = MessageType.fromRaw(messageType)
@@ -320,6 +329,20 @@ data class ChatMessage(
     fun isTemporaryNote(): Boolean = resolvedType() == MessageType.TEMP_NOTE && (ttlSeconds ?: 0L) > 0L
 
     fun isPoll(): Boolean = resolvedType() == MessageType.POLL && pollOptions.size >= 2
+
+    fun resolvedGameKind(): String = gameKind?.takeIf { it.isNotBlank() } ?: "ttt"
+
+    fun isTicTacToeGame(): Boolean =
+        resolvedType() == MessageType.GAME && resolvedGameKind() == "ttt" && (gameBoard?.length == 9) && !gameXUid.isNullOrBlank()
+
+    fun isConnectFourGame(): Boolean =
+        resolvedType() == MessageType.GAME && resolvedGameKind() == "connect4" && (gameBoard?.length == 42) && !gameXUid.isNullOrBlank()
+
+    fun isRpsGame(): Boolean =
+        resolvedType() == MessageType.GAME && resolvedGameKind() == "rps"
+
+    fun isTriviaQuizGame(): Boolean =
+        resolvedType() == MessageType.GAME && resolvedGameKind() == "quiz" && pollOptions.size == 4 && gameQuizAnswer != null
 
     fun totalPollVotes(): Int = pollVotes.size
 
@@ -569,4 +592,17 @@ data class PendingMediaUpload(
 ) {
     fun isTextBased(): Boolean = messageType == MessageType.TEXT || messageType == MessageType.TEMP_NOTE
 }
+
+@Keep
+@IgnoreExtraProperties
+data class SavedNote(
+    @DocumentId val id: String = "",
+    val text: String = "",
+    val category: String = "note",
+    val sourceSenderName: String? = null,
+    val pinned: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
 

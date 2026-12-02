@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
@@ -116,6 +117,7 @@ fun ChatListScreen(
     onNewChatClick: () -> Unit,
     onFindFriendsClick: () -> Unit,
     onCreateGroupClick: () -> Unit,
+    onOpenSavedVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val conversationsState by viewModel.filteredConversationsState.collectAsStateWithLifecycle()
@@ -159,6 +161,7 @@ fun ChatListScreen(
         onNewChatClick = onNewChatClick,
         onFindFriendsClick = onFindFriendsClick,
         onCreateGroupClick = onCreateGroupClick,
+        onOpenSavedVault = onOpenSavedVault,
         modifier = modifier,
     )
 }
@@ -190,6 +193,7 @@ fun ChatListScreen(
     onNewChatClick: () -> Unit,
     onFindFriendsClick: () -> Unit,
     onCreateGroupClick: () -> Unit,
+    onOpenSavedVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = rememberAppStrings()
@@ -334,6 +338,43 @@ fun ChatListScreen(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("chat_filter_${filter.name.lowercase()}"),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    onClick = onOpenSavedVault,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chats_saved_vault_shortcut"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bookmark,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = strings.savedVaultTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = strings.savedVaultCategoryNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
