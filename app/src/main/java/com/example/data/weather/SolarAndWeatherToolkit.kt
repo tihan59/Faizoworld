@@ -1,6 +1,7 @@
 package com.example.data.weather
 
 import android.content.Context
+import com.example.widget.FaizoHomeWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -158,6 +159,135 @@ object SolarCalculator {
     }
 }
 
+enum class PrayerWaqt {
+    FAJR,
+    DHUHR,
+    ASR,
+    MAGHRIB,
+    ISHA,
+}
+
+data class PrayerTimesSnapshot(
+    val fajrMinutesLocal: Double,
+    val sunriseMinutesLocal: Double,
+    val dhuhrMinutesLocal: Double,
+    val asrMinutesLocal: Double,
+    val maghribMinutesLocal: Double,
+    val ishaMinutesLocal: Double,
+    val hanafiAsr: Boolean,
+    val nextWaqt: PrayerWaqt,
+    val minutesUntilNextWaqt: Int,
+    val isFastingWindowDay: Boolean,
+    val minutesUntilIftarOrSehri: Int,
+)
+
+object PrayerTimesCalculator {
+    private const val FAJR_ISHA_DEPRESSION_DEG = 18.0 // Karachi / Islamic Foundation BD
+
+    fun calculate(
+        latitude: Double,
+        longitude: Double,
+        hanafiAsr: Boolean = true,
+        epochMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): PrayerTimesSnapshot {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = epochMillis
+        }
+        val dayOfYear = cal.get(Calendar.DAY_OF_YEAR)
+        val tzOffsetMinutes = timeZone.getOffset(epochMillis) / 60_000.0
+        val currentLocalMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60.0 +
+            cal.get(Calendar.MINUTE) +
+            cal.get(Calendar.SECOND) / 60.0
+
+        val gamma = (2.0 * Math.PI / 365.0) * (dayOfYear - 1)
+        val eqTime = 229.18 * (
+            0.000075 +
+                0.001868 * cos(gamma) -
+                0.032077 * sin(gamma) -
+                0.014615 * cos(2.0 * gamma) -
+                0.040849 * sin(2.0 * gamma)
+            )
+        val decl = 0.006918 -
+            0.399912 * cos(gamma) +
+            0.070257 * sin(gamma) -
+            0.006758 * cos(2.0 * gamma) +
+            0.000907 * sin(2.0 * gamma) -
+            0.002697 * cos(3.0 * gamma) +
+            0.00148 * sin(3.0 * gamma)
+
+        val latRad = Math.toRadians(latitude.coerceIn(-66.0, 66.0))
+        val noonUtc = 720.0 - 4.0 * longitude - eqTime
+        val noonLocal = wrapMinutes(noonUtc + tzOffsetMinutes)
+
+        fun hourAngleMinutesForAltitude(altitudeDeg: Double): Double {
+            val cosHa = (sin(Math.toRadians(altitudeDeg)) - sin(latRad) * sin(decl)) /
+                (cos(latRad) * cos(decl))
+            val clamped = cosHa.coerceIn(-1.0, 1.0)
+            return Math.toDegrees(acos(clamped)) * 4.0
+        }
+
+        val sunriseSpan = hourAngleMinutesForAltitude(-0.833)
+        val fajrIshaSpan = hourAngleMinutesForAltitude(-FAJR_ISHA_DEPRESSION_DEG)
+
+        val shadowFactor = if (hanafiAsr) 2.0 else 1.0
+        val asrAltDeg = Math.toDegrees(
+            kotlin.math.atan(1.0 / (shadowFactor + tan(kotlin.math.abs(latRad - decl))))
+        )
+        val asrSpan = hourAngleMinutesForAltitude(asrAltDeg)
+
+        val fajrLocal = wrapMinutes(noonLocal - fajrIshaSpan)
+        val sunriseLocal = wrapMinutes(noonLocal - sunriseSpan)
+        val dhuhrLocal = wrapMinutes(noonLocal + 2.0)
+        val asrLocal = wrapMinutes(noonLocal + asrSpan)
+        val sunsetLocal = wrapMinutes(noonLocal + sunriseSpan)
+        val maghribLocal = wrapMinutes(sunsetLocal + 1.0)
+        val ishaLocal = wrapMinutes(noonLocal + fajrIshaSpan)
+
+        val schedule = listOf(
+            PrayerWaqt.FAJR to fajrLocal,
+            PrayerWaqt.DHUHR to dhuhrLocal,
+            PrayerWaqt.ASR to asrLocal,
+            PrayerWaqt.MAGHRIB to maghribLocal,
+            PrayerWaqt.ISHA to ishaLocal,
+        )
+        val nextPair = schedule.firstOrNull { (_, timeMin) -> timeMin > currentLocalMinutes }
+        val (nextWaqt, minsUntilNext) = if (nextPair != null) {
+            nextPair.first to (nextPair.second - currentLocalMinutes).roundToInt().coerceAtLeast(1)
+        } else {
+            PrayerWaqt.FAJR to ((1440.0 - currentLocalMinutes) + fajrLocal).roundToInt().coerceAtLeast(1)
+        }
+
+        val isFastingDay = currentLocalMinutes >= fajrLocal && currentLocalMinutes < maghribLocal
+        val minsToIftarOrSehri = if (isFastingDay) {
+            (maghribLocal - currentLocalMinutes).roundToInt().coerceAtLeast(1)
+        } else if (currentLocalMinutes < fajrLocal) {
+            (fajrLocal - currentLocalMinutes).roundToInt().coerceAtLeast(1)
+        } else {
+            ((1440.0 - currentLocalMinutes) + fajrLocal).roundToInt().coerceAtLeast(1)
+        }
+
+        return PrayerTimesSnapshot(
+            fajrMinutesLocal = fajrLocal,
+            sunriseMinutesLocal = sunriseLocal,
+            dhuhrMinutesLocal = dhuhrLocal,
+            asrMinutesLocal = asrLocal,
+            maghribMinutesLocal = maghribLocal,
+            ishaMinutesLocal = ishaLocal,
+            hanafiAsr = hanafiAsr,
+            nextWaqt = nextWaqt,
+            minutesUntilNextWaqt = minsUntilNext,
+            isFastingWindowDay = isFastingDay,
+            minutesUntilIftarOrSehri = minsToIftarOrSehri,
+        )
+    }
+
+    private fun wrapMinutes(mins: Double): Double {
+        val mod = mins % 1440.0
+        return if (mod < 0.0) mod + 1440.0 else mod
+    }
+}
+
 object OpenMeteoWeatherClient {
     private const val PREFS_NAME = "faizo_weather_cache"
     private const val KEY_JSON = "cached_json"
@@ -166,13 +296,24 @@ object OpenMeteoWeatherClient {
     private const val KEY_LAT = "cached_lat"
     private const val KEY_LON = "cached_lon"
     private const val KEY_FETCHED_AT = "cached_fetched_at"
+    private const val KEY_HANAFI_ASR = "prayer_hanafi_asr"
+
+    private val _locationFlow = kotlinx.coroutines.flow.MutableStateFlow(
+        Triple("dhaka", 23.8103, 90.4125)
+    )
+    val locationFlow: kotlinx.coroutines.flow.StateFlow<Triple<String, Double, Double>> = _locationFlow
+
+    private val _hanafiAsrFlow = kotlinx.coroutines.flow.MutableStateFlow(true)
+    val hanafiAsrFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _hanafiAsrFlow
 
     fun loadSavedLocation(context: Context): Triple<String, Double, Double> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val presetKey = prefs.getString(KEY_PRESET_KEY, "dhaka") ?: "dhaka"
         val lat = prefs.getFloat(KEY_LAT, 23.8103f).toDouble()
         val lon = prefs.getFloat(KEY_LON, 90.4125f).toDouble()
-        return Triple(presetKey, lat, lon)
+        val triple = Triple(presetKey, lat, lon)
+        _locationFlow.value = triple
+        return triple
     }
 
     fun saveSelectedLocation(context: Context, keyOrCustom: String, lat: Double, lon: Double) {
@@ -181,6 +322,23 @@ object OpenMeteoWeatherClient {
             .putFloat(KEY_LAT, lat.toFloat())
             .putFloat(KEY_LON, lon.toFloat())
             .apply()
+        _locationFlow.value = Triple(keyOrCustom, lat, lon)
+        runCatching { FaizoHomeWidgetProvider.refreshAllWidgets(context.applicationContext) }
+    }
+
+    fun loadHanafiAsr(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val enabled = prefs.getBoolean(KEY_HANAFI_ASR, true)
+        _hanafiAsrFlow.value = enabled
+        return enabled
+    }
+
+    fun saveHanafiAsr(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_HANAFI_ASR, enabled)
+            .apply()
+        _hanafiAsrFlow.value = enabled
+        runCatching { FaizoHomeWidgetProvider.refreshAllWidgets(context.applicationContext) }
     }
 
     fun loadCachedWeather(context: Context): LiveWeatherSnapshot? {

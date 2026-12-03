@@ -128,6 +128,90 @@ object MediaDeviceSaver {
         context.startActivity(chooser)
     }
 
+    suspend fun saveRawBytesToDevice(
+        context: Context,
+        bytes: ByteArray,
+        mimeType: String,
+        fileName: String,
+    ): Result<DeviceSaveOutcome> = withContext(Dispatchers.IO) {
+        try {
+            if (bytes.isEmpty()) throw IllegalArgumentException("Backup payload is empty.")
+            val safeName = sanitizeRawFileName(fileName)
+            val appContext = context.applicationContext
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/FaizoWorld")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val resolver = appContext.contentResolver
+                val destUri = resolver.insert(collection, values)
+                    ?: throw IllegalStateException("Could not create MediaStore Downloads entry.")
+                try {
+                    resolver.openOutputStream(destUri)?.use { out ->
+                        out.write(bytes)
+                    } ?: throw IllegalStateException("Could not open MediaStore output stream.")
+                    val finalizeValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    resolver.update(destUri, finalizeValues, null, null)
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(destUri, null, null) }
+                    throw e
+                }
+                Result.success(DeviceSaveOutcome.SavedToMediaStore)
+            } else {
+                val shareUri = writeRawBytesToCacheUri(appContext, bytes, safeName)
+                Result.success(DeviceSaveOutcome.ExportViaChooser(shareUri, mimeType, safeName))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun prepareShareRawBytesUri(
+        context: Context,
+        bytes: ByteArray,
+        mimeType: String,
+        fileName: String,
+    ): Result<Triple<Uri, String, String>> = withContext(Dispatchers.IO) {
+        try {
+            if (bytes.isEmpty()) throw IllegalArgumentException("Backup payload is empty.")
+            val safeName = sanitizeRawFileName(fileName)
+            val uri = writeRawBytesToCacheUri(context.applicationContext, bytes, safeName)
+            Result.success(Triple(uri, mimeType, safeName))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun writeRawBytesToCacheUri(
+        appContext: Context,
+        bytes: ByteArray,
+        safeName: String,
+    ): Uri {
+        val dir = File(appContext.cacheDir, "shared_media").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 12 * 3600_000L
+        dir.listFiles()?.forEach { old ->
+            if (old.lastModified() < cutoff) old.delete()
+        }
+        val outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
+        outFile.writeBytes(bytes)
+        return FileProvider.getUriForFile(
+            appContext,
+            "${appContext.packageName}.fileprovider",
+            outFile,
+        )
+    }
+
+    private fun sanitizeRawFileName(name: String): String {
+        val cleaned = name.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
+        return cleaned.ifBlank { "faizo_backup_${System.currentTimeMillis()}.txt" }
+    }
+
     private fun writeToCacheFileProviderUri(
         appContext: Context,
         mediaData: String,

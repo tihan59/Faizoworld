@@ -49,10 +49,12 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -108,6 +110,7 @@ fun ProfileScreen(
     fullScreenIntentAllowed: Boolean = true,
     appLockEnabled: Boolean = false,
     screenshotProtectionEnabled: Boolean = false,
+    shakeToHideEnabled: Boolean = false,
     biometricStatusMessage: String? = null,
     isSavingProfile: Boolean,
     isDeletingAccount: Boolean = false,
@@ -121,6 +124,9 @@ fun ProfileScreen(
     onRequestFullScreenIntentPermission: () -> Unit = {},
     onToggleAppLock: (Boolean) -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit = {},
+    onToggleShakeToHide: (Boolean) -> Unit = {},
+    onPreviewPanicDecoy: () -> Unit = {},
+    onPinHomeWidgetClick: () -> String = { "" },
     onDismissBiometricStatus: () -> Unit = {},
     onUpdateAvatar: (Uri) -> Unit = {},
     onRemoveAvatar: () -> Unit = {},
@@ -142,6 +148,7 @@ fun ProfileScreen(
     var showPrivacyPolicy by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var cameraHint by remember { mutableStateOf<String?>(null) }
+    var widgetPinNotice by remember { mutableStateOf<String?>(null) }
 
     val avatarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -755,6 +762,45 @@ fun ProfileScreen(
                                 modifier = Modifier.testTag("screenshot_protection_switch"),
                             )
                         }
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = strings.shakeToHideTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = strings.shakeToHideDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = shakeToHideEnabled,
+                                onCheckedChange = onToggleShakeToHide,
+                                modifier = Modifier.testTag("shake_to_hide_switch"),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onPreviewPanicDecoy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("preview_panic_decoy_button"),
+                        ) {
+                            Icon(Icons.Rounded.ScreenLockPortrait, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.shakeToHideTestBtn)
+                        }
                     }
                 }
             }
@@ -854,6 +900,70 @@ fun ProfileScreen(
                                 icon = Icons.Rounded.DarkMode,
                                 onClick = { onThemeModeChange(ThemeMode.DARK) },
                                 modifier = Modifier.testTag("theme_dark_chip"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                // Home Screen Widget Section
+                SoftElevatedCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_widget_section"),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.homeWidgetTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = strings.homeWidgetDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = { widgetPinNotice = onPinHomeWidgetClick() },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("pin_home_widget_button"),
+                        ) {
+                            Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.homeWidgetPinBtn)
+                        }
+                        if (!widgetPinNotice.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = widgetPinNotice.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("widget_pin_feedback"),
                             )
                         }
                     }

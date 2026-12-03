@@ -114,7 +114,8 @@ enum class MessageType(val raw: String) {
     TEMP_NOTE("temp_note"),
     CALL_LOG("call_log"),
     POLL("poll"),
-    GAME("game");
+    GAME("game"),
+    COUNTDOWN("countdown");
 
     companion object {
         fun fromRaw(raw: String?): MessageType =
@@ -308,6 +309,8 @@ data class ChatMessage(
     val gameWinner: String? = null,
     val gamePicks: Map<String, String> = emptyMap(),
     val gameQuizAnswer: Long? = null,
+    val countdownTargetMillis: Long? = null,
+    val countdownEmoji: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
     fun resolvedType(): MessageType = MessageType.fromRaw(messageType)
@@ -343,6 +346,12 @@ data class ChatMessage(
 
     fun isTriviaQuizGame(): Boolean =
         resolvedType() == MessageType.GAME && resolvedGameKind() == "quiz" && pollOptions.size == 4 && gameQuizAnswer != null
+
+    fun isLudoGame(): Boolean =
+        resolvedType() == MessageType.GAME && resolvedGameKind() == "ludo"
+
+    fun isCountdownCard(): Boolean =
+        resolvedType() == MessageType.COUNTDOWN && (countdownTargetMillis ?: 0L) > 0L
 
     fun totalPollVotes(): Int = pollVotes.size
 
@@ -535,6 +544,7 @@ enum class ChatFilter {
     UNREAD,
     CALLS,
     ARCHIVED,
+    LOCKED,
 }
 
 const val MAX_GROUP_MESH_PARTICIPANTS = 4

@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PersonSearch
@@ -94,6 +96,7 @@ import com.example.data.model.Conversation
 import com.example.data.model.MessageSearchHit
 import com.example.data.model.UiState
 import com.example.data.model.UserPresence
+import com.example.ui.components.LockedPrivacyOverlay
 import com.example.ui.components.PresenceStatusDot
 import com.example.ui.components.SoftElevatedCard
 import com.example.ui.components.UnreadBadge
@@ -110,6 +113,12 @@ import kotlinx.coroutines.delay
 fun ChatListScreen(
     viewModel: ChatsViewModel,
     currentUserId: String,
+    lockedConversationIds: Set<String> = emptySet(),
+    isLockedFolderUnlocked: Boolean = false,
+    onUnlockLockedFolderClick: () -> Unit = {},
+    onRelockFolderClick: () -> Unit = {},
+    onChangeChatPinClick: () -> Unit = {},
+    onToggleLockConversation: (conversationId: String, lock: Boolean) -> Unit = { _, _ -> },
     onConversationClick: (String) -> Unit,
     onSearchMessageClick: (conversationId: String, messageId: String) -> Unit = { convId, _ ->
         onConversationClick(convId)
@@ -131,6 +140,10 @@ fun ChatListScreen(
     val presenceMap by viewModel.presenceMapState.collectAsStateWithLifecycle()
     val callHistoryState by viewModel.filteredCallHistoryState.collectAsStateWithLifecycle()
 
+    LaunchedEffect(lockedConversationIds) {
+        viewModel.updateLockedConversationIds(lockedConversationIds)
+    }
+
     LaunchedEffect(activeFilter, hasAnyConversations) {
         if (activeFilter == ChatFilter.CALLS && hasAnyConversations) {
             viewModel.refreshCallHistory()
@@ -141,6 +154,8 @@ fun ChatListScreen(
         conversationsState = conversationsState,
         hasAnyConversations = hasAnyConversations,
         currentUserId = currentUserId,
+        lockedConversationIds = lockedConversationIds,
+        isLockedFolderUnlocked = isLockedFolderUnlocked,
         searchQuery = searchQuery,
         activeFilter = activeFilter,
         callHistoryState = callHistoryState,
@@ -155,6 +170,10 @@ fun ChatListScreen(
         onRefreshCallHistory = viewModel::refreshCallHistory,
         onToggleArchive = viewModel::toggleArchiveConversation,
         onToggleMute = viewModel::toggleMuteConversation,
+        onUnlockLockedFolderClick = onUnlockLockedFolderClick,
+        onRelockFolderClick = onRelockFolderClick,
+        onChangeChatPinClick = onChangeChatPinClick,
+        onToggleLockConversation = onToggleLockConversation,
         onRetryClick = viewModel::retry,
         onConversationClick = onConversationClick,
         onSearchMessageClick = onSearchMessageClick,
@@ -171,6 +190,8 @@ fun ChatListScreen(
     conversationsState: UiState<List<Conversation>>,
     hasAnyConversations: Boolean,
     currentUserId: String,
+    lockedConversationIds: Set<String> = emptySet(),
+    isLockedFolderUnlocked: Boolean = false,
     searchQuery: String,
     activeFilter: ChatFilter,
     callHistoryState: UiState<List<CallHistoryItem>> = UiState.Success(emptyList()),
@@ -185,6 +206,10 @@ fun ChatListScreen(
     onRefreshCallHistory: () -> Unit = {},
     onToggleArchive: (String, Boolean) -> Unit = { _, _ -> },
     onToggleMute: (String, Boolean) -> Unit = { _, _ -> },
+    onUnlockLockedFolderClick: () -> Unit = {},
+    onRelockFolderClick: () -> Unit = {},
+    onChangeChatPinClick: () -> Unit = {},
+    onToggleLockConversation: (conversationId: String, lock: Boolean) -> Unit = { _, _ -> },
     onRetryClick: () -> Unit,
     onConversationClick: (String) -> Unit,
     onSearchMessageClick: (conversationId: String, messageId: String) -> Unit = { convId, _ ->
@@ -312,6 +337,11 @@ fun ChatListScreen(
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val lockedChipLabel = if (lockedConversationIds.isNotEmpty()) {
+                        "🔒 ${strings.filterLocked} (${lockedConversationIds.size})"
+                    } else {
+                        "🔒 ${strings.filterLocked}"
+                    }
                     val filters = listOf(
                         ChatFilter.ALL to strings.filterAll,
                         ChatFilter.DIRECT to strings.filterDirect,
@@ -319,6 +349,7 @@ fun ChatListScreen(
                         ChatFilter.UNREAD to strings.filterUnread,
                         ChatFilter.CALLS to strings.filterCalls,
                         ChatFilter.ARCHIVED to strings.filterArchived,
+                        ChatFilter.LOCKED to lockedChipLabel,
                     )
                     items(filters) { (filter, label) ->
                         FilterChip(
@@ -380,7 +411,15 @@ fun ChatListScreen(
                 }
             }
 
-            if (activeFilter == ChatFilter.CALLS) {
+            if (activeFilter == ChatFilter.LOCKED && !isLockedFolderUnlocked) {
+                LockedPrivacyOverlay(
+                    title = strings.lockedChatsFolderTitle,
+                    subtitle = strings.lockedFolderSubtitle,
+                    buttonLabel = strings.unlockFolderBtn,
+                    onUnlockClick = onUnlockLockedFolderClick,
+                    buttonTestTag = "unlock_locked_folder_button",
+                )
+            } else if (activeFilter == ChatFilter.CALLS) {
                 when (callHistoryState) {
                     is UiState.Loading -> {
                         Box(
@@ -511,11 +550,15 @@ fun ChatListScreen(
                                 items(
                                     items = calls,
                                     key = { "${it.conversationId}_${it.callId}" },
+                                    contentType = { "call_history" },
                                 ) { item ->
+                                    val openCallConversation = remember(item.conversationId) {
+                                        { onConversationClick(item.conversationId) }
+                                    }
                                     CallHistoryRowCard(
                                         item = item,
                                         currentUserId = currentUserId,
-                                        onClick = { onConversationClick(item.conversationId) },
+                                        onClick = openCallConversation,
                                     )
                                 }
                             }
@@ -586,12 +629,53 @@ fun ChatListScreen(
                 }
 
                 is UiState.Success -> {
+                    if (activeFilter == ChatFilter.LOCKED) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = strings.lockedChatsFolderTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = onChangeChatPinClick,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(strings.changeChatPinAction, style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = onRelockFolderClick,
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("relock_folder_button"),
+                            ) {
+                                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(strings.relockFolderBtn, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
                     val conversations = conversationsState.data
                     val isSearchActive = searchQuery.isNotBlank()
                     if (conversations.isEmpty() && messageSearchHits.isEmpty()) {
                         EmptyChatListView(
                             isFiltered = hasAnyConversations || isSearchActive,
                             isArchivedFilter = activeFilter == ChatFilter.ARCHIVED && !isSearchActive,
+                            isLockedFilter = activeFilter == ChatFilter.LOCKED && !isSearchActive,
                             onFindFriendsClick = onFindFriendsClick,
                             onCreateGroupClick = onCreateGroupClick,
                             onClearFilters = {
@@ -629,29 +713,41 @@ fun ChatListScreen(
                             items(
                                 items = conversations,
                                 key = { it.id },
+                                contentType = { "conversation" },
                             ) { conversation ->
                                 val isArchived = conversation.isArchivedBy(currentUserId)
                                 val isMuted = conversation.isMutedBy(currentUserId)
+                                val isLocked = conversation.id in lockedConversationIds
+                                val openConv = remember(conversation.id) {
+                                    { onConversationClick(conversation.id) }
+                                }
+                                val toggleArchiveConv = remember(conversation.id, isArchived) {
+                                    { onToggleArchive(conversation.id, !isArchived) }
+                                }
+                                val toggleMuteConv = remember(conversation.id, isMuted) {
+                                    { onToggleMute(conversation.id, !isMuted) }
+                                }
+                                val toggleLockConv = remember(conversation.id, isLocked) {
+                                    { onToggleLockConversation(conversation.id, !isLocked) }
+                                }
                                 ConversationRowCard(
                                     conversation = conversation,
                                     currentUserId = currentUserId,
+                                    isLocked = isLocked,
                                     searchQuery = searchQuery,
                                     searchMatchSnippet = searchMatchSnippets[conversation.id],
                                     matchedParticipantBadge = searchParticipantBadges[conversation.id],
                                     presenceMap = presenceMap,
                                     nowMillis = nowMillis,
-                                    onClick = { onConversationClick(conversation.id) },
-                                    onToggleArchive = {
-                                        onToggleArchive(conversation.id, !isArchived)
-                                    },
-                                    onToggleMute = {
-                                        onToggleMute(conversation.id, !isMuted)
-                                    },
+                                    onClick = openConv,
+                                    onToggleArchive = toggleArchiveConv,
+                                    onToggleMute = toggleMuteConv,
+                                    onToggleLock = toggleLockConv,
                                 )
                             }
 
                             if (isSearchActive && messageSearchHits.isNotEmpty()) {
-                                item(key = "header_messages") {
+                                item(key = "header_messages", contentType = "section_header") {
                                     Text(
                                         text = "${strings.messagesHeader} (${messageSearchHits.size})",
                                         style = MaterialTheme.typography.labelMedium,
@@ -666,12 +762,16 @@ fun ChatListScreen(
                                 items(
                                     items = messageSearchHits,
                                     key = { "msg_hit_${it.conversationId}_${it.message.id}" },
+                                    contentType = { "search_msg_hit" },
                                 ) { hit ->
+                                    val openHit = remember(hit.conversationId, hit.message.id) {
+                                        { onSearchMessageClick(hit.conversationId, hit.message.id) }
+                                    }
                                     SearchMessageHitCard(
                                         hit = hit,
                                         currentUserId = currentUserId,
                                         searchQuery = searchQuery,
-                                        onClick = { onSearchMessageClick(hit.conversationId, hit.message.id) },
+                                        onClick = openHit,
                                     )
                                 }
                             }
@@ -791,8 +891,11 @@ private fun CallHistoryRowCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.height(4.dp))
+                val callTimeText = remember(item.createdAt?.seconds, strings.isBangla) {
+                    formatRelativeTime(item.createdAt, isBangla = strings.isBangla)
+                }
                 Text(
-                    text = formatRelativeTime(item.createdAt, isBangla = strings.isBangla),
+                    text = callTimeText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -806,6 +909,7 @@ private fun CallHistoryRowCard(
 private fun ConversationRowCard(
     conversation: Conversation,
     currentUserId: String,
+    isLocked: Boolean = false,
     searchQuery: String = "",
     searchMatchSnippet: String? = null,
     matchedParticipantBadge: String? = null,
@@ -814,6 +918,7 @@ private fun ConversationRowCard(
     onClick: () -> Unit,
     onToggleArchive: () -> Unit = {},
     onToggleMute: () -> Unit = {},
+    onToggleLock: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = rememberAppStrings()
@@ -822,10 +927,10 @@ private fun ConversationRowCard(
 
     val displayName = conversation.displayTitle(currentUserId, isBangla = strings.isBangla)
     val unreadCount = conversation.unreadFor(currentUserId)
-    val timestampText = formatRelativeTime(
-        conversation.lastMessageAt ?: conversation.createdAt,
-        isBangla = strings.isBangla,
-    )
+    val rowTime = conversation.lastMessageAt ?: conversation.createdAt
+    val timestampText = remember(rowTime?.seconds, strings.isBangla, nowMillis) {
+        formatRelativeTime(rowTime, isBangla = strings.isBangla)
+    }
     val isGroup = conversation.isGroup()
     val isArchived = conversation.isArchivedBy(currentUserId)
     val isMuted = conversation.isMutedBy(currentUserId)
@@ -983,6 +1088,17 @@ private fun ConversationRowCard(
                         }
 
                         Spacer(Modifier.width(8.dp))
+                        if (isLocked) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = strings.lockChatAction,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .testTag("locked_badge_${conversation.id}"),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
                         if (isMuted) {
                             Icon(
                                 imageVector = Icons.Rounded.NotificationsOff,
@@ -1113,6 +1229,23 @@ private fun ConversationRowCard(
                     onToggleArchive()
                 },
             )
+            DropdownMenuItem(
+                text = {
+                    Text(if (isLocked) strings.unlockChatAction else strings.lockChatAction)
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                onClick = {
+                    showCardMenu = false
+                    onToggleLock()
+                },
+                modifier = Modifier.testTag("card_lock_menu_${conversation.id}"),
+            )
         }
     }
 }
@@ -1132,7 +1265,9 @@ private fun SearchMessageHitCard(
     } else {
         msg.senderName.ifBlank { strings.memberFallback }
     }
-    val timestampText = formatRelativeTime(msg.createdAt, isBangla = strings.isBangla)
+    val timestampText = remember(msg.createdAt?.seconds, strings.isBangla) {
+        formatRelativeTime(msg.createdAt, isBangla = strings.isBangla)
+    }
     val primaryColor = MaterialTheme.colorScheme.primary
     val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
     val highlightedBody = remember(
@@ -1258,6 +1393,7 @@ private fun highlightSearchTerms(
 private fun EmptyChatListView(
     isFiltered: Boolean,
     isArchivedFilter: Boolean = false,
+    isLockedFilter: Boolean = false,
     onFindFriendsClick: () -> Unit,
     onCreateGroupClick: () -> Unit,
     onClearFilters: () -> Unit,
@@ -1273,7 +1409,33 @@ private fun EmptyChatListView(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.widthIn(max = 360.dp),
         ) {
-            if (isArchivedFilter) {
+            if (isLockedFilter) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = strings.emptyLockedTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = strings.emptyLockedSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            } else if (isArchivedFilter) {
                 Box(
                     modifier = Modifier
                         .size(64.dp)

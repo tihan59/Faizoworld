@@ -75,7 +75,7 @@ service cloud.firestore {
              data.memberColorIndices is map && data.memberColorIndices.size() >= 2 && data.memberColorIndices.size() <= 25 &&
              (!('memberAvatarData' in data) || (data.memberAvatarData is map && data.memberAvatarData.size() <= 25)) &&
              data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
-             (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game'])) &&
+             (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game', 'countdown'])) &&
              data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
              data.unreadCounts is map && data.unreadCounts.size() <= 25 &&
              (!('lastReadAt' in data) || (data.lastReadAt is map && data.lastReadAt.size() <= 25)) &&
@@ -95,96 +95,101 @@ service cloud.firestore {
              (!('activeCallType' in data) || (data.activeCallType is string && data.activeCallType in ['audio', 'video']));
     }
 
-    function isOwnTypingMutation() {
-      return incoming().typingUpdatedAt.diff(existing().get('typingUpdatedAt', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-             (!(request.auth.uid in incoming().typingUpdatedAt) ||
-              (incoming().typingUpdatedAt[request.auth.uid] is timestamp &&
-               incoming().typingUpdatedAt[request.auth.uid] <= request.time));
+    function isOwnTypingMutation(data, prev, uid) {
+      return data.typingUpdatedAt.diff(prev.get('typingUpdatedAt', {})).affectedKeys().hasOnly([uid]) &&
+             (!(uid in data.typingUpdatedAt) ||
+              (data.typingUpdatedAt[uid] is timestamp &&
+               data.typingUpdatedAt[uid] <= request.time));
     }
 
-    function isOwnReadMutation() {
-      return !('lastReadAt' in incoming()) ||
-             (incoming().lastReadAt.diff(existing().get('lastReadAt', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-              (!(request.auth.uid in incoming().lastReadAt) ||
-               (incoming().lastReadAt[request.auth.uid] is timestamp &&
-                incoming().lastReadAt[request.auth.uid] <= request.time)));
+    function isOwnReadMutation(data, prev, uid) {
+      return !('lastReadAt' in data) ||
+             (data.lastReadAt.diff(prev.get('lastReadAt', {})).affectedKeys().hasOnly([uid]) &&
+              (!(uid in data.lastReadAt) ||
+               (data.lastReadAt[uid] is timestamp &&
+                data.lastReadAt[uid] <= request.time)));
     }
 
-    function isOwnArchiveMutation() {
-      return incoming().archivedBy.diff(existing().get('archivedBy', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-             (!(request.auth.uid in incoming().archivedBy) || incoming().archivedBy[request.auth.uid] is bool);
+    function isOwnArchiveMutation(data, prev, uid) {
+      return data.archivedBy.diff(prev.get('archivedBy', {})).affectedKeys().hasOnly([uid]) &&
+             (!(uid in data.archivedBy) || data.archivedBy[uid] is bool);
     }
 
-    function isOwnMuteMutation() {
-      return incoming().mutedBy.diff(existing().get('mutedBy', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-             (!(request.auth.uid in incoming().mutedBy) || incoming().mutedBy[request.auth.uid] is bool);
+    function isOwnMuteMutation(data, prev, uid) {
+      return data.mutedBy.diff(prev.get('mutedBy', {})).affectedKeys().hasOnly([uid]) &&
+             (!(uid in data.mutedBy) || data.mutedBy[uid] is bool);
     }
 
-    function isOwnClearMutation() {
-      return incoming().clearedAt.diff(existing().get('clearedAt', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-             (request.auth.uid in incoming().clearedAt) &&
-             incoming().clearedAt[request.auth.uid] is timestamp &&
-             incoming().clearedAt[request.auth.uid] <= request.time;
+    function isOwnClearMutation(data, prev, uid) {
+      return data.clearedAt.diff(prev.get('clearedAt', {})).affectedKeys().hasOnly([uid]) &&
+             (uid in data.clearedAt) &&
+             data.clearedAt[uid] is timestamp &&
+             data.clearedAt[uid] <= request.time;
     }
 
-    function isOwnMemberProfileSync() {
-      return (!('memberNames' in incoming()) ||
-              incoming().memberNames == existing().memberNames ||
-              (incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid]) &&
-               incoming().memberNames[request.auth.uid] is string &&
-               incoming().memberNames[request.auth.uid].size() >= 1 &&
-               incoming().memberNames[request.auth.uid].size() <= 50)) &&
-             (!('memberAvatarData' in incoming()) ||
-              incoming().memberAvatarData == existing().get('memberAvatarData', {}) ||
-              (incoming().memberAvatarData.diff(existing().get('memberAvatarData', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-               (!(request.auth.uid in incoming().memberAvatarData) ||
-                (incoming().memberAvatarData[request.auth.uid] is string &&
-                 incoming().memberAvatarData[request.auth.uid].size() <= 120000))));
+    function isOwnMemberProfileSync(data, prev, uid) {
+      return (!('memberNames' in data) ||
+              data.memberNames == prev.memberNames ||
+              (data.memberNames.diff(prev.memberNames).affectedKeys().hasOnly([uid]) &&
+               data.memberNames[uid] is string &&
+               data.memberNames[uid].size() >= 1 &&
+               data.memberNames[uid].size() <= 50)) &&
+             (!('memberAvatarData' in data) ||
+              data.memberAvatarData == prev.get('memberAvatarData', {}) ||
+              (data.memberAvatarData.diff(prev.get('memberAvatarData', {})).affectedKeys().hasOnly([uid]) &&
+               (!(uid in data.memberAvatarData) ||
+                (data.memberAvatarData[uid] is string &&
+                 data.memberAvatarData[uid].size() <= 120000))));
     }
 
     function isValidMessage(data) {
+      let msgType = data.get('messageType', 'text');
+      let gameKind = data.get('gameKind', 'ttt');
       return data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128 &&
              data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 50 &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
-              data.memberUids is list && data.memberUids.size() >= 2 && data.memberUids.size() <= 25 &&
-              data.memberUids[0] is string &&
-              data.reactions is map && data.reactions.size() <= 25 &&
-              (!('starredBy' in data) || (data.starredBy is map && data.starredBy.size() <= 25)) &&
-              (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game'])) &&
-              (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 550000)) &&
-              (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 86400)) &&
-              (!('fileName' in data) || (data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140)) &&
-              (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600)) &&
-              (!('replyToMessageId' in data) || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
-              (!('replyToSenderName' in data) || (data.replyToSenderName is string && data.replyToSenderName.size() <= 50)) &&
-              (!('replyToSnippet' in data) || (data.replyToSnippet is string && data.replyToSnippet.size() <= 160)) &&
-              (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() >= 1 && data.forwardedFromName.size() <= 50)) &&
-              (!('editedAt' in data) || (data.editedAt is timestamp && data.editedAt <= request.time)) &&
-              (!('ttlSeconds' in data) || (data.ttlSeconds is int && data.ttlSeconds >= 10 && data.ttlSeconds <= 86400)) &&
-              (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() >= 2 && data.pollOptions.size() <= 6 && data.pollOptions[0] is string && data.pollOptions[0].size() >= 1 && data.pollOptions[0].size() <= 80 && data.pollOptions[1] is string && data.pollOptions[1].size() >= 1 && data.pollOptions[1].size() <= 80)) &&
-              (data.get('messageType', 'text') != 'poll' || ('pollOptions' in data)) &&
-              (!('pollVotes' in data) || (data.pollVotes is map && data.pollVotes.size() <= 25)) &&
-              (!('gameKind' in data) || (data.gameKind is string && data.gameKind in ['ttt', 'connect4', 'rps', 'quiz'])) &&
-              (!('gameBoard' in data) || (data.gameBoard is string && (data.gameBoard.matches('^[XO_]{9}$') || data.gameBoard.matches('^[XO_]{42}$')))) &&
-              (!('gameXUid' in data) || (data.gameXUid is string && data.gameXUid.size() >= 1 && data.gameXUid.size() <= 128)) &&
-              (!('gameOUid' in data) || (data.gameOUid is string && data.gameOUid.size() <= 128)) &&
-              (!('gameTurn' in data) || (data.gameTurn is string && data.gameTurn in ['X', 'O', 'DONE'])) &&
-              (!('gameWinner' in data) || (data.gameWinner is string && data.gameWinner in ['', 'X', 'O', 'DRAW'])) &&
-              (!('gamePicks' in data) || (data.gamePicks is map && data.gamePicks.size() <= 25)) &&
-              (!('gameQuizAnswer' in data) || (data.gameQuizAnswer is int && data.gameQuizAnswer >= 0 && data.gameQuizAnswer <= 3)) &&
-              (data.get('messageType', 'text') != 'game' || (
-                (data.get('gameKind', 'ttt') == 'ttt' &&
-                 ('gameBoard' in data) && data.gameBoard.matches('^[XO_]{9}$') &&
-                 ('gameXUid' in data) && ('gameOUid' in data) && ('gameTurn' in data)) ||
-                (data.get('gameKind', 'ttt') == 'connect4' &&
-                 ('gameBoard' in data) && data.gameBoard.matches('^[XO_]{42}$') &&
-                 ('gameXUid' in data) && ('gameOUid' in data) && ('gameTurn' in data)) ||
-                (data.get('gameKind', 'ttt') == 'rps') ||
-                (data.get('gameKind', 'ttt') == 'quiz' &&
-                 ('pollOptions' in data) && data.pollOptions.size() == 4 &&
-                 ('gameQuizAnswer' in data))
-              ));
+             data.memberUids is list && data.memberUids.size() >= 2 && data.memberUids.size() <= 25 &&
+             data.memberUids[0] is string &&
+             data.reactions is map && data.reactions.size() <= 25 &&
+             (!('starredBy' in data) || (data.starredBy is map && data.starredBy.size() <= 25)) &&
+             (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game', 'countdown'])) &&
+             (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 550000)) &&
+             (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 86400)) &&
+             (!('fileName' in data) || (data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140)) &&
+             (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600)) &&
+             (!('replyToMessageId' in data) || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
+             (!('replyToSenderName' in data) || (data.replyToSenderName is string && data.replyToSenderName.size() <= 50)) &&
+             (!('replyToSnippet' in data) || (data.replyToSnippet is string && data.replyToSnippet.size() <= 160)) &&
+             (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() >= 1 && data.forwardedFromName.size() <= 50)) &&
+             (!('editedAt' in data) || (data.editedAt is timestamp && data.editedAt <= request.time)) &&
+             (!('ttlSeconds' in data) || (data.ttlSeconds is int && data.ttlSeconds >= 10 && data.ttlSeconds <= 86400)) &&
+             (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() >= 2 && data.pollOptions.size() <= 6 && data.pollOptions[0] is string && data.pollOptions[0].size() >= 1 && data.pollOptions[0].size() <= 80 && data.pollOptions[1] is string && data.pollOptions[1].size() >= 1 && data.pollOptions[1].size() <= 80)) &&
+             (msgType != 'poll' || ('pollOptions' in data)) &&
+             (!('pollVotes' in data) || (data.pollVotes is map && data.pollVotes.size() <= 25)) &&
+             (!('gameKind' in data) || (data.gameKind is string && data.gameKind in ['ttt', 'connect4', 'rps', 'quiz'])) &&
+             (!('gameBoard' in data) || (data.gameBoard is string && (data.gameBoard.matches('^[XO_]{9}$') || data.gameBoard.matches('^[XO_]{42}$')))) &&
+             (!('gameXUid' in data) || (data.gameXUid is string && data.gameXUid.size() >= 1 && data.gameXUid.size() <= 128)) &&
+             (!('gameOUid' in data) || (data.gameOUid is string && data.gameOUid.size() <= 128)) &&
+             (!('gameTurn' in data) || (data.gameTurn is string && data.gameTurn in ['X', 'O', 'DONE'])) &&
+             (!('gameWinner' in data) || (data.gameWinner is string && data.gameWinner in ['', 'X', 'O', 'DRAW'])) &&
+             (!('gamePicks' in data) || (data.gamePicks is map && data.gamePicks.size() <= 25)) &&
+             (!('gameQuizAnswer' in data) || (data.gameQuizAnswer is int && data.gameQuizAnswer >= 0 && data.gameQuizAnswer <= 3)) &&
+             (msgType != 'game' || (
+               (gameKind == 'ttt' &&
+                ('gameBoard' in data) && data.gameBoard.matches('^[XO_]{9}$') &&
+                ('gameXUid' in data) && ('gameOUid' in data) && ('gameTurn' in data)) ||
+               (gameKind == 'connect4' &&
+                ('gameBoard' in data) && data.gameBoard.matches('^[XO_]{42}$') &&
+                ('gameXUid' in data) && ('gameOUid' in data) && ('gameTurn' in data)) ||
+               (gameKind == 'rps') ||
+               (gameKind == 'quiz' &&
+                ('pollOptions' in data) && data.pollOptions.size() == 4 &&
+                ('gameQuizAnswer' in data))
+             )) &&
+             (!('countdownTargetMillis' in data) || (data.countdownTargetMillis is int && data.countdownTargetMillis >= 946684800000 && data.countdownTargetMillis <= 4102444800000)) &&
+             (!('countdownEmoji' in data) || (data.countdownEmoji is string && data.countdownEmoji.size() >= 1 && data.countdownEmoji.size() <= 16)) &&
+             (msgType != 'countdown' || ('countdownTargetMillis' in data));
     }
 
     function isValidSavedNote(data) {
@@ -403,64 +408,112 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
-    function isValidSameMemberUpdate() {
+    function isValidConvSendOrSync(data, prev, uid, affected) {
       return (
         // Action 1: Send message updates preview & unreadCounts (and may clear own typing state)
-        (incoming().diff(existing()).affectedKeys().hasAll(['lastMessageSenderId', 'unreadCounts']) &&
-         incoming().lastMessageSenderId == request.auth.uid &&
-         (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'updatedAt']) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'typingUpdatedAt', 'updatedAt']) &&
-           isOwnTypingMutation()))) ||
-        // Action 2: Mark conversation read (reset own unread count and optionally record own lastReadAt)
-        (incoming().diff(existing()).affectedKeys().hasOnly(['unreadCounts', 'lastReadAt', 'updatedAt']) &&
-         isOwnReadMutation()) ||
-        // Action 4: Mood-adaptive theme change by member
-        incoming().diff(existing()).affectedKeys().hasOnly(['moodTheme', 'updatedAt']) ||
-        // Action 5: Context thread anchor pin/update/clear by member
-        incoming().diff(existing()).affectedKeys().hasOnly(['anchorMessageId', 'anchorText', 'anchorAuthorName', 'updatedAt']) ||
-        // Action 6: Real-time typing indicator sync scoped to signed-in user's UID key
-        (incoming().diff(existing()).affectedKeys().hasOnly(['typingUpdatedAt']) && isOwnTypingMutation()) ||
-        // Action 7: App-wide active call summary sync for incoming audio/video call ringing/clearing
-        (incoming().diff(existing()).affectedKeys().hasOnly([
-           'activeCallId', 'activeCallCallerId', 'activeCallCallerName',
-           'activeCallStatus', 'activeCallType', 'activeCallUpdatedAt', 'updatedAt'
-         ]) &&
-         (!('activeCallUpdatedAt' in incoming()) ||
-          (incoming().activeCallUpdatedAt is timestamp && incoming().activeCallUpdatedAt <= request.time))) ||
-        // Action 8: Per-user archive/unarchive toggle scoped strictly to signed-in user's UID key
-        (incoming().diff(existing()).affectedKeys().hasOnly(['archivedBy', 'updatedAt']) && isOwnArchiveMutation()) ||
-        // Action 9: Own member name/avatar sync across existing conversations
-        (incoming().diff(existing()).affectedKeys().hasOnly(['memberNames', 'memberAvatarData', 'updatedAt']) && isOwnMemberProfileSync()) ||
+        (data.lastMessageSenderId == uid &&
+         affected.hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'typingUpdatedAt', 'updatedAt']) &&
+         data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
+         (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game', 'countdown'])) &&
+         data.lastMessageAt is timestamp && data.lastMessageAt <= request.time &&
+         data.unreadCounts is map && data.unreadCounts.size() <= 25 &&
+         (!('typingUpdatedAt' in affected) || isOwnTypingMutation(data, prev, uid)) &&
+         (('lastMessageAt' in affected) || ('lastMessageText' in affected) || ('lastMessageSenderId' in affected))) ||
         // Action 10: Sender updates preview/anchor after editing or deleting their own message
-        (existing().lastMessageSenderId == request.auth.uid &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'anchorMessageId', 'anchorText', 'anchorAuthorName', 'updatedAt'])) ||
-        // Action 11: Per-user clear chat timestamp scoped strictly to signed-in user's UID key
-        (incoming().diff(existing()).affectedKeys().hasOnly(['clearedAt', 'updatedAt']) && isOwnClearMutation()) ||
-        // Action 12: Per-user notification mute toggle scoped strictly to signed-in user's UID key
-        (incoming().diff(existing()).affectedKeys().hasOnly(['mutedBy', 'updatedAt']) && isOwnMuteMutation())
+        (prev.lastMessageSenderId == uid &&
+         affected.hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'anchorMessageId', 'anchorText', 'anchorAuthorName', 'updatedAt']) &&
+         data.lastMessageText is string && data.lastMessageText.size() <= 500 &&
+         (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'voice', 'video', 'file', 'temp_note', 'call_log', 'poll', 'game', 'countdown'])) &&
+         data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
+         (!('anchorMessageId' in data) || (data.anchorMessageId is string && data.anchorMessageId.size() <= 128)) &&
+         (!('anchorText' in data) || (data.anchorText is string && data.anchorText.size() <= 240)) &&
+         (!('anchorAuthorName' in data) || (data.anchorAuthorName is string && data.anchorAuthorName.size() <= 50)))
       );
     }
 
-    function isValidGroupMgmtUpdate() {
-      return existing().type == 'group' &&
-             incoming().diff(existing()).affectedKeys().hasOnly([
+    function isValidSameMemberUpdate(data, prev, uid, affected) {
+      return ('lastMessageAt' in affected || 'lastMessageText' in affected || 'lastMessageType' in affected || 'lastMessageSenderId' in affected)
+        ? isValidConvSendOrSync(data, prev, uid, affected)
+        : (('unreadCounts' in affected || 'lastReadAt' in affected)
+            ? (affected.hasOnly(['unreadCounts', 'lastReadAt', 'updatedAt']) &&
+               data.unreadCounts is map && data.unreadCounts.size() <= 25 &&
+               isOwnReadMutation(data, prev, uid))
+            : ('typingUpdatedAt' in affected
+                ? (affected.hasOnly(['typingUpdatedAt']) && isOwnTypingMutation(data, prev, uid))
+                : ('moodTheme' in affected
+                    ? (affected.hasOnly(['moodTheme', 'updatedAt']) &&
+                       (!('moodTheme' in data) || isValidMoodTheme(data.moodTheme)))
+                    : (('anchorMessageId' in affected || 'anchorText' in affected || 'anchorAuthorName' in affected)
+                        ? (affected.hasOnly(['anchorMessageId', 'anchorText', 'anchorAuthorName', 'updatedAt']) &&
+                           (!('anchorMessageId' in data) || (data.anchorMessageId is string && data.anchorMessageId.size() <= 128)) &&
+                           (!('anchorText' in data) || (data.anchorText is string && data.anchorText.size() <= 240)) &&
+                           (!('anchorAuthorName' in data) || (data.anchorAuthorName is string && data.anchorAuthorName.size() <= 50)))
+                        : (('activeCallId' in affected || 'activeCallCallerId' in affected || 'activeCallCallerName' in affected ||
+                            'activeCallStatus' in affected || 'activeCallType' in affected || 'activeCallUpdatedAt' in affected)
+                            ? (affected.hasOnly([
+                                 'activeCallId', 'activeCallCallerId', 'activeCallCallerName',
+                                 'activeCallStatus', 'activeCallType', 'activeCallUpdatedAt', 'updatedAt'
+                               ]) &&
+                               (!('activeCallId' in data) || (data.activeCallId is string && data.activeCallId.size() <= 128)) &&
+                               (!('activeCallCallerId' in data) || (data.activeCallCallerId is string && data.activeCallCallerId.size() <= 128)) &&
+                               (!('activeCallCallerName' in data) || (data.activeCallCallerName is string && data.activeCallCallerName.size() <= 50)) &&
+                               (!('activeCallStatus' in data) || (data.activeCallStatus is string && data.activeCallStatus in ['ringing', 'connected'])) &&
+                               (!('activeCallType' in data) || (data.activeCallType is string && data.activeCallType in ['audio', 'video'])) &&
+                               (!('activeCallUpdatedAt' in data) || (data.activeCallUpdatedAt is timestamp && data.activeCallUpdatedAt <= request.time)))
+                            : ('archivedBy' in affected
+                                ? (affected.hasOnly(['archivedBy', 'updatedAt']) &&
+                                   (!('archivedBy' in data) || (data.archivedBy is map && data.archivedBy.size() <= 25)) &&
+                                   isOwnArchiveMutation(data, prev, uid))
+                                : ('clearedAt' in affected
+                                    ? (affected.hasOnly(['clearedAt', 'updatedAt']) &&
+                                       (!('clearedAt' in data) || (data.clearedAt is map && data.clearedAt.size() <= 25)) &&
+                                       isOwnClearMutation(data, prev, uid))
+                                    : ('mutedBy' in affected
+                                        ? (affected.hasOnly(['mutedBy', 'updatedAt']) &&
+                                           (!('mutedBy' in data) || (data.mutedBy is map && data.mutedBy.size() <= 25)) &&
+                                           isOwnMuteMutation(data, prev, uid))
+                                        : (('memberNames' in affected || 'memberAvatarData' in affected) &&
+                                           affected.hasOnly(['memberNames', 'memberAvatarData', 'updatedAt']) &&
+                                           data.memberNames is map && data.memberNames.size() >= 2 && data.memberNames.size() <= 25 &&
+                                           (!('memberAvatarData' in data) || (data.memberAvatarData is map && data.memberAvatarData.size() <= 25)) &&
+                                           isOwnMemberProfileSync(data, prev, uid))))))))));
+    }
+
+    function isValidGroupMgmtUpdate(data, prev, uid, affected) {
+      return prev.type == 'group' &&
+             affected.hasOnly([
                'title', 'groupAvatarData', 'memberUids', 'memberNames',
                'memberColorIndices', 'memberAvatarData', 'unreadCounts', 'updatedAt'
              ]) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             (!('groupAvatarData' in data) || (data.groupAvatarData is string && data.groupAvatarData.size() <= 120000)) &&
+             data.memberUids is list && data.memberUids.size() >= 2 && data.memberUids.size() <= 25 &&
+             data.memberUids[0] is string &&
+             data.memberNames is map && data.memberNames.size() >= 2 && data.memberNames.size() <= 25 &&
+             data.memberColorIndices is map && data.memberColorIndices.size() >= 2 && data.memberColorIndices.size() <= 25 &&
+             (!('memberAvatarData' in data) || (data.memberAvatarData is map && data.memberAvatarData.size() <= 25)) &&
+             data.unreadCounts is map && data.unreadCounts.size() <= 25 &&
              (
                // Any member can rename, update photo, or add members
-               (request.auth.uid in incoming().memberUids &&
-                incoming().memberUids.hasAll(existing().memberUids)) ||
+               (uid in data.memberUids &&
+                data.memberUids.hasAll(prev.memberUids)) ||
                // Only group creator can remove non-creator members (keeping >= 2 members)
-               (existing().createdBy == request.auth.uid &&
-                request.auth.uid in incoming().memberUids &&
-                existing().memberUids.hasAll(incoming().memberUids)) ||
+               (prev.createdBy == uid &&
+                uid in data.memberUids &&
+                prev.memberUids.hasAll(data.memberUids)) ||
                // Non-creator member leaving a group with >= 3 members
-               (existing().memberUids.size() >= 3 &&
-                incoming().memberUids.size() == existing().memberUids.size() - 1 &&
-                !(request.auth.uid in incoming().memberUids) &&
-                existing().memberUids.hasAll(incoming().memberUids))
+               (prev.memberUids.size() >= 3 &&
+                data.memberUids.size() == prev.memberUids.size() - 1 &&
+                !(uid in data.memberUids) &&
+                prev.memberUids.hasAll(data.memberUids))
              );
+    }
+
+    function isValidConversationUpdate(data, prev, uid) {
+      let affected = data.diff(prev).affectedKeys();
+      return ('title' in affected || 'groupAvatarData' in affected || 'memberUids' in affected)
+        ? isValidGroupMgmtUpdate(data, prev, uid, affected)
+        : (data.memberUids == prev.memberUids && isValidSameMemberUpdate(data, prev, uid, affected));
     }
 
     // --- 3. Conversations (1-on-1 Direct & Group Chats) ---
@@ -496,14 +549,8 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidId(conversationId) &&
                        request.auth.uid in existing().memberUids &&
-                       isValidConversation(incoming()) &&
-                       incoming().type == existing().type &&
-                       incoming().createdBy == existing().createdBy &&
-                       incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       incoming().lastMessageAt is timestamp && incoming().lastMessageAt <= request.time &&
-                       ((incoming().memberUids == existing().memberUids && isValidSameMemberUpdate()) ||
-                        isValidGroupMgmtUpdate());
+                       isValidConversationUpdate(incoming(), existing(), request.auth.uid);
 
       allow delete: if isSignedIn() && isValidId(conversationId) && existing().createdBy == request.auth.uid;
 
@@ -531,6 +578,7 @@ service cloud.firestore {
                            'replyToSnippet', 'forwardedFromName', 'editedAt', 'ttlSeconds',
                            'pollOptions', 'pollVotes',
                            'gameKind', 'gameBoard', 'gameXUid', 'gameOUid', 'gameTurn', 'gameWinner', 'gamePicks', 'gameQuizAnswer',
+                           'countdownTargetMillis', 'countdownEmoji',
                            'memberUids', 'reactions', 'createdAt'
                          ]) &&
                          (!('pollVotes' in incoming()) || incoming().pollVotes.size() == 0) &&
@@ -559,80 +607,80 @@ service cloud.firestore {
                          isValidId(conversationId) &&
                          isValidId(messageId) &&
                          request.auth.uid in existing().memberUids &&
-                         isValidMessage(incoming()) &&
-                         incoming().conversationId == existing().conversationId &&
-                         incoming().senderId == existing().senderId &&
-                         incoming().senderName == existing().senderName &&
-                         incoming().memberUids == existing().memberUids &&
-                         incoming().createdAt == existing().createdAt && (
-                           // Branch A: Reaction mutation scoped to signed-in user's UID key
-                           (incoming().text == existing().text &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
-                            incoming().reactions.diff(existing().reactions).affectedKeys().hasOnly([request.auth.uid]) &&
-                            (!(request.auth.uid in incoming().reactions) || (incoming().reactions[request.auth.uid] is string && incoming().reactions[request.auth.uid].size() >= 1 && incoming().reactions[request.auth.uid].size() <= 16))) ||
-                           // Branch B: Sender editing own text or temporary note body
-                           (existing().senderId == request.auth.uid &&
-                            existing().get('messageType', 'text') in ['text', 'temp_note'] &&
-                            incoming().reactions == existing().reactions &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt']) &&
-                            incoming().editedAt is timestamp && incoming().editedAt <= request.time) ||
-                           // Branch C: Personal star/bookmark toggle scoped strictly to signed-in user's UID key
-                           (incoming().text == existing().text &&
-                            incoming().reactions == existing().reactions &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['starredBy']) &&
-                            incoming().starredBy.diff(existing().get('starredBy', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-                            (!(request.auth.uid in incoming().starredBy) || incoming().starredBy[request.auth.uid] is bool)) ||
-                           // Branch D: Group/direct poll voting scoped strictly to signed-in user's UID key
-                           (existing().get('messageType', 'text') == 'poll' &&
-                            existing().get('pollOptions', []).size() >= 2 &&
-                            incoming().text == existing().text &&
-                            incoming().reactions == existing().reactions &&
-                            incoming().get('pollOptions', []) == existing().get('pollOptions', []) &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['pollVotes']) &&
-                            incoming().pollVotes.diff(existing().get('pollVotes', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-                            (!(request.auth.uid in incoming().pollVotes) ||
-                             (incoming().pollVotes[request.auth.uid] is int &&
-                              incoming().pollVotes[request.auth.uid] >= 0 &&
-                              incoming().pollVotes[request.auth.uid] < existing().pollOptions.size()))) ||
-                           // Branch E: In-chat Mini-Games (Tic-Tac-Toe, Connect Four, Rock-Paper-Scissors, Trivia Quiz)
-                           (existing().get('messageType', 'text') == 'game' &&
-                            incoming().text == existing().text &&
-                            incoming().reactions == existing().reactions &&
-                            incoming().get('gameKind', 'ttt') == existing().get('gameKind', 'ttt') &&
-                            (
-                              (existing().get('gameKind', 'ttt') in ['ttt', 'connect4'] &&
-                               incoming().gameXUid == existing().gameXUid &&
-                               incoming().gameBoard.size() == existing().gameBoard.size() &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['gameBoard', 'gameOUid', 'gameTurn', 'gameWinner']) &&
-                               (
-                                 (existing().gameTurn == 'X' &&
-                                  request.auth.uid == existing().gameXUid &&
-                                  incoming().gameOUid == existing().gameOUid &&
-                                  incoming().gameTurn in ['O', 'DONE']) ||
-                                 (existing().gameTurn == 'O' &&
-                                  ((existing().gameOUid == '' && request.auth.uid != existing().gameXUid && incoming().gameOUid == request.auth.uid) ||
-                                   (existing().gameOUid == request.auth.uid && incoming().gameOUid == existing().gameOUid)) &&
-                                  incoming().gameTurn in ['X', 'DONE'])
-                               )) ||
-                              (existing().get('gameKind', 'ttt') == 'rps' &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['gamePicks']) &&
-                               incoming().gamePicks.diff(existing().get('gamePicks', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-                               !(request.auth.uid in existing().get('gamePicks', {})) &&
-                               existing().get('gamePicks', {}).size() < 2 &&
-                               (request.auth.uid in incoming().gamePicks) &&
-                               incoming().gamePicks[request.auth.uid] in ['R', 'P', 'S']) ||
-                              (existing().get('gameKind', 'ttt') == 'quiz' &&
-                               incoming().get('pollOptions', []) == existing().get('pollOptions', []) &&
-                               incoming().gameQuizAnswer == existing().gameQuizAnswer &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['gamePicks']) &&
-                               incoming().gamePicks.diff(existing().get('gamePicks', {})).affectedKeys().hasOnly([request.auth.uid]) &&
-                               !(request.auth.uid in existing().get('gamePicks', {})) &&
-                               (request.auth.uid in incoming().gamePicks) &&
-                               incoming().gamePicks[request.auth.uid] in ['0', '1', '2', '3'])
-                            ))
-                         );
+                         isValidMessageUpdate();
 
         allow delete: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && existing().senderId == request.auth.uid;
+      }
+
+      function isValidMessageUpdate() {
+        let affected = incoming().diff(existing()).affectedKeys();
+        let msgType = existing().get('messageType', 'text');
+        let gameKind = existing().get('gameKind', 'ttt');
+        return (
+          // Branch A: Reaction mutation scoped to signed-in user's UID key
+          (affected.hasOnly(['reactions']) &&
+           incoming().reactions is map && incoming().reactions.size() <= 25 &&
+           incoming().reactions.diff(existing().reactions).affectedKeys().hasOnly([request.auth.uid]) &&
+           (!(request.auth.uid in incoming().reactions) || (incoming().reactions[request.auth.uid] is string && incoming().reactions[request.auth.uid].size() >= 1 && incoming().reactions[request.auth.uid].size() <= 16))) ||
+          // Branch B: Sender editing own text or temporary note body
+          (existing().senderId == request.auth.uid &&
+           msgType in ['text', 'temp_note'] &&
+           affected.hasOnly(['text', 'editedAt']) &&
+           incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1000 &&
+           incoming().editedAt is timestamp && incoming().editedAt <= request.time) ||
+          // Branch C: Personal star/bookmark toggle scoped strictly to signed-in user's UID key
+          (affected.hasOnly(['starredBy']) &&
+           (!('starredBy' in incoming()) || (incoming().starredBy is map && incoming().starredBy.size() <= 25)) &&
+           incoming().starredBy.diff(existing().get('starredBy', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+           (!(request.auth.uid in incoming().starredBy) || incoming().starredBy[request.auth.uid] is bool)) ||
+          // Branch D: Group/direct poll voting scoped strictly to signed-in user's UID key
+          (msgType == 'poll' &&
+           existing().get('pollOptions', []).size() >= 2 &&
+           affected.hasOnly(['pollVotes']) &&
+           incoming().pollVotes is map && incoming().pollVotes.size() <= 25 &&
+           incoming().pollVotes.diff(existing().get('pollVotes', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+           (!(request.auth.uid in incoming().pollVotes) ||
+            (incoming().pollVotes[request.auth.uid] is int &&
+             incoming().pollVotes[request.auth.uid] >= 0 &&
+             incoming().pollVotes[request.auth.uid] < existing().pollOptions.size()))) ||
+          // Branch E: In-chat Mini-Games (Tic-Tac-Toe, Connect Four, Rock-Paper-Scissors, Trivia Quiz)
+          (msgType == 'game' &&
+           (
+             (gameKind in ['ttt', 'connect4'] &&
+              affected.hasOnly(['gameBoard', 'gameOUid', 'gameTurn', 'gameWinner']) &&
+              incoming().gameBoard is string &&
+              incoming().gameBoard.size() == existing().gameBoard.size() &&
+              incoming().gameBoard.matches(gameKind == 'ttt' ? '^[XO_]{9}$' : '^[XO_]{42}$') &&
+              incoming().gameOUid is string && incoming().gameOUid.size() <= 128 &&
+              incoming().gameTurn is string &&
+              incoming().gameWinner is string && incoming().gameWinner in ['', 'X', 'O', 'DRAW'] &&
+              (
+                (existing().gameTurn == 'X' &&
+                 request.auth.uid == existing().gameXUid &&
+                 incoming().gameOUid == existing().gameOUid &&
+                 incoming().gameTurn in ['O', 'DONE']) ||
+                (existing().gameTurn == 'O' &&
+                 ((existing().gameOUid == '' && request.auth.uid != existing().gameXUid && incoming().gameOUid == request.auth.uid) ||
+                  (existing().gameOUid == request.auth.uid && incoming().gameOUid == existing().gameOUid)) &&
+                 incoming().gameTurn in ['X', 'DONE'])
+              )) ||
+             (gameKind == 'rps' &&
+              affected.hasOnly(['gamePicks']) &&
+              incoming().gamePicks is map && incoming().gamePicks.size() <= 25 &&
+              incoming().gamePicks.diff(existing().get('gamePicks', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+              !(request.auth.uid in existing().get('gamePicks', {})) &&
+              existing().get('gamePicks', {}).size() < 2 &&
+              (request.auth.uid in incoming().gamePicks) &&
+              incoming().gamePicks[request.auth.uid] in ['R', 'P', 'S']) ||
+             (gameKind == 'quiz' &&
+              affected.hasOnly(['gamePicks']) &&
+              incoming().gamePicks is map && incoming().gamePicks.size() <= 25 &&
+              incoming().gamePicks.diff(existing().get('gamePicks', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+              !(request.auth.uid in existing().get('gamePicks', {})) &&
+              (request.auth.uid in incoming().gamePicks) &&
+              incoming().gamePicks[request.auth.uid] in ['0', '1', '2', '3'])
+           ))
+        );
       }
 
       // Real-Time WebRTC Voice & Video Call Signaling Subcollection

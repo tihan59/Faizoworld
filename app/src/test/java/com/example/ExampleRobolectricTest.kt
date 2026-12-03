@@ -265,4 +265,28 @@ class ExampleRobolectricTest {
       photoFile.delete()
     }
   }
+
+  @Test
+  fun `ludoGameState jsonRoundTripPreservesSlotsTokensAndRankings`() {
+    val initial = com.example.ui.components.LudoGameEngine.createInitialGroupLobby("u1", "Rahim")
+    val joined = com.example.ui.components.LudoGameEngine.joinLobbySlot(
+      initial,
+      com.example.ui.components.LudoColor.YELLOW,
+      "u2",
+      "Karim",
+    )!!
+    val started = com.example.ui.components.LudoGameEngine.startGroupMatch(joined, "u1")!!
+    val rolled = com.example.ui.components.LudoGameEngine.applyRoll(started, "u1", 6)!!
+    val moved = com.example.ui.components.LudoGameEngine.applyMove(rolled, "u1", 0)!!
+
+    val json = moved.toJson()
+    val decoded = com.example.ui.components.LudoGameState.fromJson(json)
+    assertNotNull(decoded)
+    assertEquals(moved.mode, decoded!!.mode)
+    assertEquals(moved.phase, decoded.phase)
+    assertEquals(moved.turnColor, decoded.turnColor)
+    assertEquals(moved.diceValue, decoded.diceValue)
+    assertEquals(listOf(0, -1, -1, -1), decoded.slot(com.example.ui.components.LudoColor.RED).tokens)
+    assertEquals("Karim", decoded.slot(com.example.ui.components.LudoColor.YELLOW).name)
+  }
 }

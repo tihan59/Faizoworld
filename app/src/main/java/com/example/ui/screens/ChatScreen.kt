@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -62,12 +63,15 @@ import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HowToVote
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
@@ -159,6 +163,7 @@ import com.example.data.model.Conversation
 import com.example.data.model.MessageType
 import com.example.data.model.ReportReason
 import com.example.data.model.UiState
+import com.example.data.model.UserPresence
 import com.example.data.model.UserProfile
 import com.example.data.notifications.ScheduledMessageItem
 import com.example.data.notifications.ScheduledMessagesStore
@@ -167,7 +172,10 @@ import com.example.ui.components.AudioRoutePickerSheet
 import com.example.ui.components.BanglishAssistPanel
 import com.example.ui.components.BlankDoodleSketchDialog
 import com.example.ui.components.ChatMoodPalette
+import com.example.ui.components.ChatWrappedDialog
 import com.example.ui.components.ConnectFourMessageContent
+import com.example.ui.components.CountdownMessageContent
+import com.example.ui.components.CreateCountdownDialog
 import com.example.ui.components.CreatePollDialog
 import com.example.ui.components.FileDocumentMessageContent
 import com.example.ui.components.ForwardConversationPickerSheet
@@ -175,6 +183,7 @@ import com.example.ui.components.FullscreenPhotoDialog
 import com.example.ui.components.FullscreenVideoPlayerDialog
 import com.example.ui.components.InAppPdfViewerDialog
 import com.example.ui.components.LinkifiedMessageText
+import com.example.ui.components.LockedPrivacyOverlay
 import com.example.ui.components.MediaCaptionPreviewDialog
 import com.example.ui.components.MiniGamesPickerDialog
 import com.example.ui.components.MoodSelectorSheet
@@ -199,6 +208,7 @@ import com.example.ui.components.VideoCallModalDialog
 import com.example.ui.components.VideoMessageContent
 import com.example.ui.components.VoiceCallBanner
 import com.example.ui.components.VoiceCallModalDialog
+import com.example.ui.components.VoiceChangerStudioDialog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -234,6 +244,10 @@ fun ChatScreen(
     autoAcceptCallId: String? = null,
     openCallId: String? = null,
     openCallSeq: Int = 0,
+    isChatLocked: Boolean = false,
+    isChatSessionUnlocked: Boolean = true,
+    onRequestUnlockChat: () -> Unit = {},
+    onToggleChatLock: (Boolean) -> Unit = {},
     onToggleQuietFocus: (Boolean) -> Unit = {},
     onSetUserBlocked: (targetUid: String, blocked: Boolean) -> Unit = { _, _ -> },
     onNavigateBack: () -> Unit,
@@ -274,7 +288,7 @@ fun ChatScreen(
     val allClearedVisibleMessages = (visibleMessagesState as? UiState.Success)?.data.orEmpty()
     val listState = rememberLazyListState()
 
-    // Separate clocks so typing or 30s presence refreshes do not force full message-list recompositions
+    // Presence refreshes at 30s intervals; typing & temp-note countdowns are isolated in child composables
     var presenceNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(conversation?.id) {
         while (true) {
@@ -283,25 +297,28 @@ fun ChatScreen(
         }
     }
 
-    val hasTempNotes = remember(allMessages) { allMessages.any { it.isTemporaryNote() } }
-    var tempNoteNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(hasTempNotes) {
-        if (hasTempNotes) {
-            while (true) {
-                tempNoteNowMillis = System.currentTimeMillis()
-                delay(1_000L)
+    var tempExpiryEpoch by remember { mutableIntStateOf(0) }
+    val nextTempDelaySeconds = remember(allMessages, allClearedVisibleMessages, tempExpiryEpoch) {
+        val now = System.currentTimeMillis()
+        var minRem = Long.MAX_VALUE
+        for (m in allMessages) {
+            if (m.isTemporaryNote()) {
+                val rem = m.remainingSeconds(now)
+                if (rem != null && rem > 0L && rem < minRem) minRem = rem
             }
         }
-    }
-
-    val hasPeerTyping = conversation?.typingUpdatedAt?.any { it.key != currentUser.uid } == true
-    var typingNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(hasPeerTyping) {
-        if (hasPeerTyping) {
-            while (true) {
-                typingNowMillis = System.currentTimeMillis()
-                delay(1_200L)
+        for (m in allClearedVisibleMessages) {
+            if (m.isTemporaryNote()) {
+                val rem = m.remainingSeconds(now)
+                if (rem != null && rem > 0L && rem < minRem) minRem = rem
             }
+        }
+        if (minRem == Long.MAX_VALUE) null else minRem
+    }
+    LaunchedEffect(nextTempDelaySeconds, tempExpiryEpoch) {
+        if (nextTempDelaySeconds != null) {
+            delay((nextTempDelaySeconds * 1000L + 250L).coerceAtLeast(250L))
+            tempExpiryEpoch++
         }
     }
 
@@ -311,23 +328,21 @@ fun ChatScreen(
         }
     }
 
-    val expiredVisibleCount = if (hasTempNotes) {
-        allMessages.count { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
-    } else {
-        0
+    val visibleMessages = remember(allMessages, tempExpiryEpoch) {
+        if (allMessages.none { it.isTemporaryNote() }) {
+            allMessages
+        } else {
+            val now = System.currentTimeMillis()
+            allMessages.filterNot { it.isTemporaryNote() && it.isExpired(now) }
+        }
     }
-    val visibleMessages = remember(allMessages, expiredVisibleCount) {
-        if (!hasTempNotes) allMessages
-        else allMessages.filterNot { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
-    }
-    val expiredFullCount = if (hasTempNotes) {
-        allClearedVisibleMessages.count { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
-    } else {
-        0
-    }
-    val fullNonExpiredMessages = remember(allClearedVisibleMessages, expiredFullCount) {
-        if (!hasTempNotes) allClearedVisibleMessages
-        else allClearedVisibleMessages.filterNot { it.isTemporaryNote() && it.isExpired(tempNoteNowMillis) }
+    val fullNonExpiredMessages = remember(allClearedVisibleMessages, tempExpiryEpoch) {
+        if (allClearedVisibleMessages.none { it.isTemporaryNote() }) {
+            allClearedVisibleMessages
+        } else {
+            val now = System.currentTimeMillis()
+            allClearedVisibleMessages.filterNot { it.isTemporaryNote() && it.isExpired(now) }
+        }
     }
 
     val moodPalette = rememberChatMoodPalette(
@@ -379,8 +394,12 @@ fun ChatScreen(
     var drawingPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var showBlankDoodleDialog by remember { mutableStateOf(false) }
     var showGamesPickerDialog by remember { mutableStateOf(false) }
+    var activeLudoMessageId by remember { mutableStateOf<String?>(null) }
     var showCreatePollDialog by remember { mutableStateOf(false) }
+    var showCreateCountdownDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
+    var showChatWrappedDialog by remember { mutableStateOf(false) }
+    var voiceStudioPcm by remember { mutableStateOf<Pair<ShortArray, Long>?>(null) }
     var copiedNoticeVisible by remember { mutableStateOf(false) }
     val scheduleChangeSeq by ScheduledMessagesStore.changes.collectAsStateWithLifecycle()
     val pendingScheduledForChat = remember(conversation?.id, currentUser.uid, scheduleChangeSeq) {
@@ -590,8 +609,8 @@ fun ChatScreen(
     }
 
     // Automatically purge sender-owned expired Quiet Notes from Firestore & Storage
-    LaunchedEffect(conversation?.id, allClearedVisibleMessages, expiredFullCount) {
-        if (!hasTempNotes) return@LaunchedEffect
+    LaunchedEffect(conversation?.id, allClearedVisibleMessages, tempExpiryEpoch) {
+        if (allClearedVisibleMessages.none { it.isTemporaryNote() }) return@LaunchedEffect
         val conv = conversation ?: return@LaunchedEffect
         val checkNow = System.currentTimeMillis()
         val expiredOwned = allClearedVisibleMessages.filter { msg ->
@@ -965,104 +984,16 @@ fun ChatScreen(
                     },
                     title = {
                         if (conversation != null) {
-                            val partnerPresence = partnerUid?.let { peerPresenceMap[it] }
-                            val isPartnerOnline = !conversation.isGroup() &&
-                                partnerPresence?.isEffectivelyOnline(presenceNowMillis) == true
-                            val groupOnlineCount = if (conversation.isGroup()) {
-                                conversation.memberUids.count { uid ->
-                                    uid != currentUser.uid &&
-                                        peerPresenceMap[uid]?.isEffectivelyOnline(presenceNowMillis) == true
-                                }
-                            } else {
-                                0
-                            }
-                            val isAnyPeerOnline = if (conversation.isGroup()) groupOnlineCount > 0 else isPartnerOnline
-                            val titleText = conversation.displayTitle(currentUser.uid, strings.isBangla)
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = conversation.isGroup()) {
-                                        showGroupSheet = true
-                                    }
-                                    .padding(vertical = 2.dp)
-                                    .testTag("chat_header_title_row"),
-                            ) {
-                                UserAvatar(
-                                    name = titleText,
-                                    colorIndex = conversation.displayColorIndex(currentUser.uid),
-                                    isGroup = conversation.isGroup(),
-                                    size = 38.dp,
-                                    isOnline = if (conversation.isGroup()) (if (groupOnlineCount > 0) true else null) else isPartnerOnline,
-                                    avatarData = conversation.displayAvatarData(currentUser.uid),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = titleText,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val moodLabel = if (quietFocusEnabled) strings.quietFocusLabel else conversation.resolvedMood().localizedLabel(strings.isBangla)
-                                    val typingLabel = conversation.typingStatusLabel(currentUser.uid, strings.isBangla, typingNowMillis)
-                                    val presenceText = if (conversation.isGroup()) {
-                                        val baseMembers = if (strings.isBangla) {
-                                            "${conversation.memberUids.size} জন ${strings.membersLabel}"
-                                        } else {
-                                            "${conversation.memberUids.size} members"
-                                        }
-                                        if (groupOnlineCount > 0) {
-                                            "$baseMembers • $groupOnlineCount ${strings.onlineLabel}"
-                                        } else {
-                                            baseMembers
-                                        }
-                                    } else {
-                                        partnerPresence?.statusLabel(strings.isBangla, presenceNowMillis) ?: strings.offlineLabel
-                                    }
-
-                                    if (typingLabel != null) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.testTag("chat_typing_indicator"),
-                                        ) {
-                                            AnimatedTypingDots(
-                                                color = moodPalette.accent,
-                                                dotSize = 5.dp,
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = typingLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = moodPalette.accent,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    } else {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.testTag("chat_presence_status"),
-                                        ) {
-                                            PresenceStatusDot(
-                                                isOnline = isAnyPeerOnline,
-                                                size = 7.dp,
-                                            )
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = "$presenceText • $moodLabel",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isAnyPeerOnline) Color(0xFF047857) else moodPalette.accent,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            ChatHeaderTitleContent(
+                                conversation = conversation,
+                                currentUserId = currentUser.uid,
+                                partnerUid = partnerUid,
+                                peerPresenceMap = peerPresenceMap,
+                                presenceNowMillis = presenceNowMillis,
+                                moodPalette = moodPalette,
+                                quietFocusEnabled = quietFocusEnabled,
+                                onGroupHeaderClick = { showGroupSheet = true },
+                            )
                         } else {
                             Text(strings.conversationFallbackTitle)
                         }
@@ -1214,6 +1145,17 @@ fun ChatScreen(
                                         },
                                         modifier = Modifier.testTag("menu_starred_messages"),
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.chatWrappedMenu) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showChatWrappedDialog = true
+                                        },
+                                        modifier = Modifier.testTag("menu_chat_wrapped"),
+                                    )
                                     val isMutedChat = conversation.isMutedBy(currentUser.uid)
                                     DropdownMenuItem(
                                         text = {
@@ -1252,6 +1194,26 @@ fun ChatScreen(
                                             showOverflowMenu = false
                                             viewModel.toggleArchiveConversation(conversation)
                                         },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (isChatLocked) strings.unlockChatAction
+                                                else strings.lockChatAction
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (isChatLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onToggleChatLock(!isChatLocked)
+                                        },
+                                        modifier = Modifier.testTag("menu_lock_chat"),
                                     )
                                     DropdownMenuItem(
                                         text = { Text(strings.clearChatAction) },
@@ -1451,7 +1413,8 @@ fun ChatScreen(
             }
         },
         bottomBar = {
-            ChatComposerSection(
+            if (!isChatLocked || isChatSessionUnlocked) {
+                ChatComposerSection(
                 viewModel = viewModel,
                 conversation = conversation,
                 currentUserName = currentUser.name,
@@ -1496,6 +1459,15 @@ fun ChatScreen(
                         viewModel.setActionError(strings.voiceTooShortError)
                     }
                 },
+                onOpenVoiceEffectsStudio = {
+                    isRecordingVoice = false
+                    val pcm = voiceRecorder.stopAndExtractPcm()
+                    if (pcm != null) {
+                        voiceStudioPcm = pcm
+                    } else {
+                        viewModel.setActionError(strings.voiceTooShortError)
+                    }
+                },
                 onPickPhotoClick = {
                     photoPickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1521,6 +1493,7 @@ fun ChatScreen(
                     documentPickerLauncher.launch(arrayOf("application/pdf", "*/*"))
                 },
                 onCreatePollClick = { showCreatePollDialog = true },
+                onCreateCountdownClick = { showCreateCountdownDialog = true },
                 onOpenDoodlePadClick = { showBlankDoodleDialog = true },
                 onOpenGamesHubClick = { showGamesPickerDialog = true },
                 onScheduleMessageClick = { showScheduleDialog = true },
@@ -1539,7 +1512,8 @@ fun ChatScreen(
                     ScheduledMessagesStore.remove(context, currentUser.uid, item.id)
                 },
                 onSetUserBlocked = onSetUserBlocked,
-            )
+                )
+            }
         },
     ) { innerPadding ->
         val backgroundColor = MaterialTheme.colorScheme.background
@@ -1559,7 +1533,15 @@ fun ChatScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
-            when (messagesState) {
+            if (isChatLocked && !isChatSessionUnlocked) {
+                LockedPrivacyOverlay(
+                    title = strings.lockedChatGateTitle,
+                    subtitle = strings.lockedChatGateSubtitle,
+                    buttonLabel = strings.unlockChatBtn,
+                    onUnlockClick = onRequestUnlockChat,
+                    buttonTestTag = "unlock_single_chat_button",
+                )
+            } else when (messagesState) {
                 is UiState.Loading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -1636,6 +1618,45 @@ fun ChatScreen(
                         }
                     } else {
                         Box(modifier = Modifier.fillMaxSize()) {
+                            val playTicTacToeAgain = remember(conversation, currentUser.name) {
+                                {
+                                    conversation?.let { conv ->
+                                        viewModel.sendTicTacToeGame(conv, currentUser.name)
+                                    }
+                                    Unit
+                                }
+                            }
+                            val playConnect4Again = remember(conversation, currentUser.name) {
+                                {
+                                    conversation?.let { conv ->
+                                        viewModel.sendConnectFourGame(conv, currentUser.name)
+                                    }
+                                    Unit
+                                }
+                            }
+                            val playRpsAgain = remember(conversation, currentUser.name) {
+                                {
+                                    conversation?.let { conv ->
+                                        viewModel.sendRpsGame(conv, currentUser.name)
+                                    }
+                                    Unit
+                                }
+                            }
+                            val playLudoAgain = remember(conversation, currentUser.name) {
+                                {
+                                    conversation?.let { conv ->
+                                        viewModel.sendLudoGame(conv, currentUser.name)
+                                    }
+                                    Unit
+                                }
+                            }
+                            val openPhotoHandler: (String, String) -> Unit = remember {
+                                { b64, caption -> lightboxMedia = b64 to caption }
+                            }
+                            val openVideoHandler: (String, String) -> Unit = remember {
+                                { videoUrl, title -> videoDialogMedia = videoUrl to title }
+                            }
+
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
@@ -1670,6 +1691,7 @@ fun ChatScreen(
                                 itemsIndexed(
                                     items = visibleMessages,
                                     key = { _, msg -> msg.id },
+                                    contentType = { _, msg -> msg.resolvedType() },
                                 ) { index, msg ->
                                     val isMine = msg.senderId == currentUser.uid
                                     val previousSenderId = visibleMessages.getOrNull(index - 1)?.senderId
@@ -1677,15 +1699,64 @@ fun ChatScreen(
                                     val senderColorIndex = conversation?.memberColorIndices?.get(msg.senderId) ?: 1L
                                     val senderAvatarData = conversation?.memberAvatarData?.get(msg.senderId)
                                     val isSeen = conversation?.isMessageSeenByOthers(msg, currentUser.uid) == true
-                                    val remainingSec = if (msg.isTemporaryNote()) {
-                                        msg.remainingSeconds(tempNoteNowMillis)
-                                    } else {
-                                        null
+
+                                    val onOpenActionsMsg = remember(msg.id) { { activeReactionTargetId = msg.id } }
+                                    val onSelectReactionMsg: (String) -> Unit = remember(msg) {
+                                        { emoji -> viewModel.toggleReaction(msg, emoji) }
                                     }
-                                    val fadeAlpha = if (remainingSec != null && remainingSec <= 10L) {
-                                        (remainingSec.toFloat() / 10f).coerceIn(0.25f, 1f)
-                                    } else {
-                                        1f
+                                    val onTranslateMsg = remember(msg) {
+                                        { viewModel.translateOrToggleMessage(msg) }
+                                    }
+                                    val onReplyMsg = remember(msg) {
+                                        { viewModel.setReplyAnchor(msg) }
+                                    }
+                                    val onToggleVoiceMsg = remember(msg.id, msg.mediaData) {
+                                        {
+                                            msg.mediaData?.let { audioB64 ->
+                                                voicePlayer.togglePlay(msg.id, audioB64)
+                                            }
+                                            Unit
+                                        }
+                                    }
+                                    val onSeekVoiceMsg: (Float) -> Unit = remember(msg.id) {
+                                        { fraction -> voicePlayer.seekToFraction(msg.id, fraction) }
+                                    }
+                                    val onVotePollMsg: (Int?) -> Unit = remember(msg) {
+                                        { optionIdx -> viewModel.voteOnPoll(msg, optionIdx) }
+                                    }
+                                    val onMakeTttMoveMsg: (Int) -> Unit = remember(msg) {
+                                        { cellIdx -> viewModel.makeTicTacToeMove(msg, cellIdx) }
+                                    }
+                                    val onDropConnect4Msg: (Int) -> Unit = remember(msg) {
+                                        { colIdx -> viewModel.makeConnectFourMove(msg, colIdx) }
+                                    }
+                                    val onPickRpsMsg: (String) -> Unit = remember(msg) {
+                                        { pick -> viewModel.submitRpsPick(msg, pick) }
+                                    }
+                                    val onAnswerQuizMsg: (Int) -> Unit = remember(msg) {
+                                        { optIdx -> viewModel.submitTriviaQuizAnswer(msg, optIdx) }
+                                    }
+                                    val onNextQuizMsg = remember(msg.id, msg.text, conversation, currentUser.name, strings.isBangla) {
+                                        {
+                                            conversation?.let { conv ->
+                                                viewModel.sendTriviaQuizGame(
+                                                    conversation = conv,
+                                                    senderName = currentUser.name,
+                                                    isBangla = strings.isBangla,
+                                                    excludeQuestion = msg.text,
+                                                )
+                                            }
+                                            Unit
+                                        }
+                                    }
+                                    val onJoinLudoSlotMsg: (com.example.ui.components.LudoColor) -> Unit = remember(msg.id, currentUser.name) {
+                                        { color -> viewModel.joinLudoSlot(msg.id, color, currentUser.name) }
+                                    }
+                                    val onStartLudoMatchMsg = remember(msg.id) {
+                                        { viewModel.startLudoMatch(msg.id) }
+                                    }
+                                    val onOpenLudoBoardMsg = remember(msg.id) {
+                                        { activeLudoMessageId = msg.id }
                                     }
 
                                     MessageBubbleRow(
@@ -1703,72 +1774,35 @@ fun ChatScreen(
                                         isSenderOnline = peerPresenceMap[msg.senderId]?.isEffectivelyOnline(presenceNowMillis),
                                         moodPalette = moodPalette,
                                         quietFocusEnabled = quietFocusEnabled,
-                                        remainingTempSeconds = remainingSec,
-                                        bubbleAlpha = fadeAlpha,
                                         isActiveVoice = playingMessageId == msg.id,
                                         isPlayingVoice = playingMessageId == msg.id && !isVoicePaused,
                                         voiceProgressFlow = if (playingMessageId == msg.id) voicePlayer.progress else null,
                                         translatedText = translations[msg.id],
                                         isTranslating = translatingIds.contains(msg.id),
-                                        onOpenActions = { activeReactionTargetId = msg.id },
-                                        onSelectReaction = { emoji ->
-                                            viewModel.toggleReaction(msg, emoji)
-                                        },
-                                        onTranslateClick = { viewModel.translateOrToggleMessage(msg) },
-                                        onReplyClick = { viewModel.setReplyAnchor(msg) },
+                                        onOpenActions = onOpenActionsMsg,
+                                        onSelectReaction = onSelectReactionMsg,
+                                        onTranslateClick = onTranslateMsg,
+                                        onReplyClick = onReplyMsg,
                                         onJumpToReply = jumpToMessageId,
-                                        onOpenPhoto = { b64, caption -> lightboxMedia = b64 to caption },
-                                        onOpenVideo = { videoUrl, title -> videoDialogMedia = videoUrl to title },
+                                        onOpenPhoto = openPhotoHandler,
+                                        onOpenVideo = openVideoHandler,
                                         onOpenDocument = openDocumentUrl,
-                                        onToggleVoicePlay = {
-                                            msg.mediaData?.let { audioB64 ->
-                                                voicePlayer.togglePlay(msg.id, audioB64)
-                                            }
-                                        },
-                                        onSeekVoice = { fraction ->
-                                            voicePlayer.seekToFraction(msg.id, fraction)
-                                        },
-                                        onVotePoll = { optionIdx ->
-                                            viewModel.voteOnPoll(msg, optionIdx)
-                                        },
+                                        onToggleVoicePlay = onToggleVoiceMsg,
+                                        onSeekVoice = onSeekVoiceMsg,
+                                        onVotePoll = onVotePollMsg,
                                         memberNames = conversation?.memberNames.orEmpty(),
-                                        onMakeTicTacToeMove = { cellIdx ->
-                                            viewModel.makeTicTacToeMove(msg, cellIdx)
-                                        },
-                                        onPlayTicTacToeAgain = {
-                                            conversation?.let { conv ->
-                                                viewModel.sendTicTacToeGame(conv, currentUser.name)
-                                            }
-                                        },
-                                        onDropConnect4Column = { colIdx ->
-                                            viewModel.makeConnectFourMove(msg, colIdx)
-                                        },
-                                        onPlayConnect4Again = {
-                                            conversation?.let { conv ->
-                                                viewModel.sendConnectFourGame(conv, currentUser.name)
-                                            }
-                                        },
-                                        onPickRpsMove = { pick ->
-                                            viewModel.submitRpsPick(msg, pick)
-                                        },
-                                        onPlayRpsAgain = {
-                                            conversation?.let { conv ->
-                                                viewModel.sendRpsGame(conv, currentUser.name)
-                                            }
-                                        },
-                                        onAnswerTriviaQuiz = { optIdx ->
-                                            viewModel.submitTriviaQuizAnswer(msg, optIdx)
-                                        },
-                                        onNextTriviaQuiz = {
-                                            conversation?.let { conv ->
-                                                viewModel.sendTriviaQuizGame(
-                                                    conversation = conv,
-                                                    senderName = currentUser.name,
-                                                    isBangla = strings.isBangla,
-                                                    excludeQuestion = msg.text,
-                                                )
-                                            }
-                                        },
+                                        onMakeTicTacToeMove = onMakeTttMoveMsg,
+                                        onPlayTicTacToeAgain = playTicTacToeAgain,
+                                        onDropConnect4Column = onDropConnect4Msg,
+                                        onPlayConnect4Again = playConnect4Again,
+                                        onPickRpsMove = onPickRpsMsg,
+                                        onPlayRpsAgain = playRpsAgain,
+                                        onAnswerTriviaQuiz = onAnswerQuizMsg,
+                                        onNextTriviaQuiz = onNextQuizMsg,
+                                        onJoinLudoSlot = onJoinLudoSlotMsg,
+                                        onStartLudoMatch = onStartLudoMatchMsg,
+                                        onOpenLudoBoard = onOpenLudoBoardMsg,
+                                        onPlayLudoAgain = playLudoAgain,
                                     )
                                 }
 
@@ -1776,6 +1810,7 @@ fun ChatScreen(
                                     itemsIndexed(
                                         items = displayedPendingUploads,
                                         key = { _, up -> "pending_${up.localId}" },
+                                        contentType = { _, _ -> "pending_upload" },
                                     ) { _, upload ->
                                         PendingMediaUploadBubble(
                                             upload = upload,
@@ -1917,6 +1952,7 @@ fun ChatScreen(
     if (showGamesPickerDialog && conversation != null) {
         MiniGamesPickerDialog(
             onDismiss = { showGamesPickerDialog = false },
+            onStartLudo = { viewModel.sendLudoGame(conversation, currentUser.name) },
             onStartTicTacToe = { viewModel.sendTicTacToeGame(conversation, currentUser.name) },
             onStartConnectFour = { viewModel.sendConnectFourGame(conversation, currentUser.name) },
             onStartRps = { viewModel.sendRpsGame(conversation, currentUser.name) },
@@ -1927,6 +1963,28 @@ fun ChatScreen(
                     isBangla = strings.isBangla,
                 )
             },
+        )
+    }
+
+    val activeLudoMsg = activeLudoMessageId?.let { targetId ->
+        fullNonExpiredMessages.firstOrNull { it.id == targetId && it.isLudoGame() }
+    }
+    if (activeLudoMsg != null && conversation != null) {
+        com.example.ui.components.FullScreenLudoBoardDialog(
+            gameMessage = activeLudoMsg,
+            chatMessages = fullNonExpiredMessages,
+            currentUserId = currentUser.uid,
+            memberNames = conversation.memberNames,
+            onRollDice = { viewModel.rollLudoDice(activeLudoMsg.id) },
+            onMoveToken = { tokenIdx -> viewModel.moveLudoToken(activeLudoMsg.id, tokenIdx) },
+            onRematch = {
+                activeLudoMessageId = null
+                viewModel.sendLudoGame(conversation, currentUser.name)
+            },
+            onSendChatMessage = { text ->
+                viewModel.sendLudoQuickChat(conversation, currentUser.name, text)
+            },
+            onDismiss = { activeLudoMessageId = null },
         )
     }
 
@@ -1942,6 +2000,22 @@ fun ChatScreen(
                 )
             },
             onDismiss = { showCreatePollDialog = false },
+        )
+    }
+
+    if (showCreateCountdownDialog && conversation != null) {
+        CreateCountdownDialog(
+            onDismiss = { showCreateCountdownDialog = false },
+            onConfirm = { eventTitle, targetMillis, emoji ->
+                showCreateCountdownDialog = false
+                viewModel.sendCountdownMessage(
+                    conversation = conversation,
+                    senderName = currentUser.name,
+                    eventTitle = eventTitle,
+                    targetMillis = targetMillis,
+                    emoji = emoji,
+                )
+            },
         )
     }
 
@@ -2212,6 +2286,36 @@ fun ChatScreen(
         )
     }
 
+    val pendingStudioPcm = voiceStudioPcm
+    if (pendingStudioPcm != null && conversation != null) {
+        VoiceChangerStudioDialog(
+            rawPcm = pendingStudioPcm.first,
+            baseDurationSec = pendingStudioPcm.second,
+            onDismiss = { voiceStudioPcm = null },
+            onSendVoice = { b64, dur ->
+                voiceStudioPcm = null
+                viewModel.sendVoiceNote(
+                    conversation = conversation,
+                    senderName = currentUser.name,
+                    base64Audio = b64,
+                    durationSec = dur,
+                    context = context,
+                )
+            },
+        )
+    }
+
+    if (showChatWrappedDialog && conversation != null) {
+        ChatWrappedDialog(
+            conversationTitle = conversation.displayTitle(currentUser.uid, strings.isBangla),
+            messages = fullNonExpiredMessages,
+            memberNames = conversation.memberNames,
+            onNotify = viewModel::setActionNotice,
+            onError = viewModel::setActionError,
+            onDismiss = { showChatWrappedDialog = false },
+        )
+    }
+
     val pendingReport = reportTarget
     if (pendingReport != null) {
         val (targetUid, targetMessage) = pendingReport
@@ -2353,11 +2457,13 @@ private fun ChatComposerSection(
     onStartVoiceRecording: () -> Unit,
     onCancelVoiceRecording: () -> Unit,
     onFinishVoiceRecording: () -> Unit,
+    onOpenVoiceEffectsStudio: () -> Unit = {},
     onPickPhotoClick: () -> Unit,
     onTakeCameraPhotoClick: () -> Unit,
     onPickVideoClick: () -> Unit,
     onPickDocumentClick: () -> Unit,
     onCreatePollClick: () -> Unit,
+    onCreateCountdownClick: () -> Unit = {},
     onOpenDoodlePadClick: () -> Unit = {},
     onOpenGamesHubClick: () -> Unit = {},
     onScheduleMessageClick: () -> Unit = {},
@@ -2663,6 +2769,7 @@ private fun ChatComposerSection(
                         amplitude = recordingAmplitude,
                         onCancel = onCancelVoiceRecording,
                         onSend = onFinishVoiceRecording,
+                        onOpenEffectsStudio = onOpenVoiceEffectsStudio,
                     )
                 } else {
                     Row(
@@ -2747,6 +2854,17 @@ private fun ChatComposerSection(
                                         onCreatePollClick()
                                     },
                                     modifier = Modifier.testTag("attach_poll_button"),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.attachCountdownLabel) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Event, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onCreateCountdownClick()
+                                    },
+                                    modifier = Modifier.testTag("attach_countdown_button"),
                                 )
                                 DropdownMenuItem(
                                     text = { Text(strings.attachDoodleLabel) },
@@ -3117,6 +3235,127 @@ private fun MessageSheetActionRow(
     }
 }
 
+@Composable
+private fun ChatHeaderTitleContent(
+    conversation: Conversation,
+    currentUserId: String,
+    partnerUid: String?,
+    peerPresenceMap: Map<String, UserPresence?>,
+    presenceNowMillis: Long,
+    moodPalette: ChatMoodPalette,
+    quietFocusEnabled: Boolean,
+    onGroupHeaderClick: () -> Unit,
+) {
+    val strings = rememberAppStrings()
+    val hasPeerTyping = conversation.typingUpdatedAt.any { it.key != currentUserId }
+    var typingNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasPeerTyping, conversation.typingUpdatedAt) {
+        if (hasPeerTyping) {
+            while (true) {
+                typingNowMillis = System.currentTimeMillis()
+                delay(1_200L)
+            }
+        }
+    }
+
+    val partnerPresence = partnerUid?.let { peerPresenceMap[it] }
+    val isPartnerOnline = !conversation.isGroup() &&
+        partnerPresence?.isEffectivelyOnline(presenceNowMillis) == true
+    val groupOnlineCount = if (conversation.isGroup()) {
+        conversation.memberUids.count { uid ->
+            uid != currentUserId &&
+                peerPresenceMap[uid]?.isEffectivelyOnline(presenceNowMillis) == true
+        }
+    } else {
+        0
+    }
+    val isAnyPeerOnline = if (conversation.isGroup()) groupOnlineCount > 0 else isPartnerOnline
+    val titleText = conversation.displayTitle(currentUserId, strings.isBangla)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = conversation.isGroup(), onClick = onGroupHeaderClick)
+            .padding(vertical = 2.dp)
+            .testTag("chat_header_title_row"),
+    ) {
+        UserAvatar(
+            name = titleText,
+            colorIndex = conversation.displayColorIndex(currentUserId),
+            isGroup = conversation.isGroup(),
+            size = 38.dp,
+            isOnline = if (conversation.isGroup()) (if (groupOnlineCount > 0) true else null) else isPartnerOnline,
+            avatarData = conversation.displayAvatarData(currentUserId),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(
+                text = titleText,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val moodLabel = if (quietFocusEnabled) strings.quietFocusLabel else conversation.resolvedMood().localizedLabel(strings.isBangla)
+            val typingLabel = conversation.typingStatusLabel(currentUserId, strings.isBangla, typingNowMillis)
+            val presenceText = if (conversation.isGroup()) {
+                val baseMembers = if (strings.isBangla) {
+                    "${conversation.memberUids.size} জন ${strings.membersLabel}"
+                } else {
+                    "${conversation.memberUids.size} members"
+                }
+                if (groupOnlineCount > 0) {
+                    "$baseMembers • $groupOnlineCount ${strings.onlineLabel}"
+                } else {
+                    baseMembers
+                }
+            } else {
+                partnerPresence?.statusLabel(strings.isBangla, presenceNowMillis) ?: strings.offlineLabel
+            }
+
+            if (typingLabel != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.testTag("chat_typing_indicator"),
+                ) {
+                    AnimatedTypingDots(
+                        color = moodPalette.accent,
+                        dotSize = 5.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = typingLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = moodPalette.accent,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.testTag("chat_presence_status"),
+                ) {
+                    PresenceStatusDot(
+                        isOnline = isAnyPeerOnline,
+                        size = 7.dp,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "$presenceText • $moodLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isAnyPeerOnline) Color(0xFF047857) else moodPalette.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubbleRow(
@@ -3134,8 +3373,6 @@ private fun MessageBubbleRow(
     isSenderOnline: Boolean? = null,
     moodPalette: ChatMoodPalette,
     quietFocusEnabled: Boolean,
-    remainingTempSeconds: Long?,
-    bubbleAlpha: Float,
     isActiveVoice: Boolean = false,
     isPlayingVoice: Boolean,
     voiceProgressFlow: StateFlow<Float>? = null,
@@ -3161,6 +3398,10 @@ private fun MessageBubbleRow(
     onPlayRpsAgain: () -> Unit = {},
     onAnswerTriviaQuiz: (Int) -> Unit = {},
     onNextTriviaQuiz: () -> Unit = {},
+    onJoinLudoSlot: (com.example.ui.components.LudoColor) -> Unit = {},
+    onStartLudoMatch: () -> Unit = {},
+    onOpenLudoBoard: () -> Unit = {},
+    onPlayLudoAgain: () -> Unit = {},
 ) {
     val strings = rememberAppStrings()
     val haptic = LocalHapticFeedback.current
@@ -3168,15 +3409,39 @@ private fun MessageBubbleRow(
         Brush.linearGradient(listOf(moodPalette.sentStart, moodPalette.sentEnd))
     }
     val msgType = message.resolvedType()
-    val triggerLongPressPicker: () -> Unit = {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onOpenActions()
+    val isTempNote = message.isTemporaryNote()
+    var remainingTempSeconds by remember(message.id, isTempNote, message.ttlSeconds, message.createdAt?.seconds) {
+        mutableStateOf(
+            if (isTempNote) message.remainingSeconds(System.currentTimeMillis()) else null
+        )
+    }
+    if (isTempNote) {
+        LaunchedEffect(message.id, message.ttlSeconds, message.createdAt?.seconds) {
+            while (true) {
+                val rem = message.remainingSeconds(System.currentTimeMillis())
+                remainingTempSeconds = rem
+                if (rem == null || rem <= 0L) break
+                delay(1_000L)
+            }
+        }
+    }
+    val remSnap = remainingTempSeconds
+    val bubbleAlpha = if (remSnap != null && remSnap <= 10L) {
+        (remSnap.toFloat() / 10f).coerceIn(0.25f, 1f)
+    } else {
+        1f
+    }
+    val triggerLongPressPicker: () -> Unit = remember(onOpenActions, haptic) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onOpenActions()
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = bubbleAlpha }
+            .then(if (bubbleAlpha < 0.999f) Modifier.graphicsLayer { alpha = bubbleAlpha } else Modifier)
             .testTag("message_row_${message.id}"),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
     ) {
@@ -3230,7 +3495,8 @@ private fun MessageBubbleRow(
                             msgType != MessageType.FILE &&
                             msgType != MessageType.CALL_LOG &&
                             msgType != MessageType.POLL &&
-                            msgType != MessageType.GAME
+                            msgType != MessageType.GAME &&
+                            msgType != MessageType.COUNTDOWN
                         ) {
                             onOpenActions()
                         }
@@ -3281,6 +3547,10 @@ private fun MessageBubbleRow(
                             onPlayRpsAgain = onPlayRpsAgain,
                             onAnswerTriviaQuiz = onAnswerTriviaQuiz,
                             onNextTriviaQuiz = onNextTriviaQuiz,
+                            onJoinLudoSlot = onJoinLudoSlot,
+                            onStartLudoMatch = onStartLudoMatch,
+                            onOpenLudoBoard = onOpenLudoBoard,
+                            onPlayLudoAgain = onPlayLudoAgain,
                         )
                     }
                 }
@@ -3330,6 +3600,10 @@ private fun MessageBubbleRow(
                         onPlayRpsAgain = onPlayRpsAgain,
                         onAnswerTriviaQuiz = onAnswerTriviaQuiz,
                         onNextTriviaQuiz = onNextTriviaQuiz,
+                        onJoinLudoSlot = onJoinLudoSlot,
+                        onStartLudoMatch = onStartLudoMatch,
+                        onOpenLudoBoard = onOpenLudoBoard,
+                        onPlayLudoAgain = onPlayLudoAgain,
                     )
                 }
             }
@@ -3419,6 +3693,10 @@ private fun MessageBubbleInner(
     onPlayRpsAgain: () -> Unit = {},
     onAnswerTriviaQuiz: (Int) -> Unit = {},
     onNextTriviaQuiz: () -> Unit = {},
+    onJoinLudoSlot: (com.example.ui.components.LudoColor) -> Unit = {},
+    onStartLudoMatch: () -> Unit = {},
+    onOpenLudoBoard: () -> Unit = {},
+    onPlayLudoAgain: () -> Unit = {},
 ) {
     val strings = rememberAppStrings()
     val textColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
@@ -3603,6 +3881,25 @@ private fun MessageBubbleInner(
                 )
             }
 
+            msgType == MessageType.GAME && message.isLudoGame() -> {
+                com.example.ui.components.LudoMiniChatCard(
+                    message = message,
+                    currentUserId = currentUserId,
+                    memberNames = memberNames,
+                    onJoinSlot = onJoinLudoSlot,
+                    onStartMatch = onStartLudoMatch,
+                    onOpenBoard = onOpenLudoBoard,
+                    onRematch = onPlayLudoAgain,
+                )
+            }
+
+            msgType == MessageType.COUNTDOWN && message.isCountdownCard() -> {
+                CountdownMessageContent(
+                    message = message,
+                    isMine = isMine,
+                )
+            }
+
             else -> {
                 LinkifiedMessageText(
                     text = message.text,
@@ -3652,12 +3949,15 @@ private fun MessageBubbleInner(
 
         Spacer(Modifier.height(6.dp))
 
+        val timeLabel = remember(message.createdAt?.seconds, strings.isBangla) {
+            formatRelativeTime(message.createdAt, strings.isBangla)
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = formatRelativeTime(message.createdAt, strings.isBangla),
+                text = timeLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = metaColor,
             )

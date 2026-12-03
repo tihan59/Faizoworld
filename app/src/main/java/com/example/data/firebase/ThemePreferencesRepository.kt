@@ -7,11 +7,13 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppLanguage
 import com.example.data.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.security.MessageDigest
 
 private val Context.themeDataStore: DataStore<Preferences> by preferencesDataStore(name = "faizoworld_prefs")
 
@@ -22,6 +24,9 @@ class ThemePreferencesRepository(private val context: Context) {
     private val tempNoteTtlKey = longPreferencesKey("temp_note_ttl_seconds")
     private val appLockKey = booleanPreferencesKey("app_lock_enabled")
     private val screenshotProtectionKey = booleanPreferencesKey("screenshot_protection_enabled")
+    private val lockedChatsKey = stringSetPreferencesKey("locked_conversation_ids")
+    private val chatLockPinHashKey = stringPreferencesKey("chat_lock_pin_hash")
+    private val shakeToHideKey = booleanPreferencesKey("shake_to_hide_enabled")
 
     val themeMode: Flow<ThemeMode> = context.themeDataStore.data.map { prefs ->
         val raw = prefs[themeKey]
@@ -47,6 +52,18 @@ class ThemePreferencesRepository(private val context: Context) {
 
     val screenshotProtectionEnabled: Flow<Boolean> = context.themeDataStore.data.map { prefs ->
         prefs[screenshotProtectionKey] ?: false
+    }
+
+    val lockedConversationIds: Flow<Set<String>> = context.themeDataStore.data.map { prefs ->
+        prefs[lockedChatsKey] ?: emptySet()
+    }
+
+    val chatLockPinHash: Flow<String?> = context.themeDataStore.data.map { prefs ->
+        prefs[chatLockPinHashKey]?.takeIf { it.isNotBlank() }
+    }
+
+    val shakeToHideEnabled: Flow<Boolean> = context.themeDataStore.data.map { prefs ->
+        prefs[shakeToHideKey] ?: false
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -82,6 +99,40 @@ class ThemePreferencesRepository(private val context: Context) {
     suspend fun setScreenshotProtectionEnabled(enabled: Boolean) {
         context.themeDataStore.edit { prefs ->
             prefs[screenshotProtectionKey] = enabled
+        }
+    }
+
+    suspend fun setConversationLocked(conversationId: String, locked: Boolean) {
+        if (conversationId.isBlank()) return
+        context.themeDataStore.edit { prefs ->
+            val current = prefs[lockedChatsKey]?.toMutableSet() ?: mutableSetOf()
+            if (locked) current.add(conversationId) else current.remove(conversationId)
+            prefs[lockedChatsKey] = current
+        }
+    }
+
+    suspend fun setChatLockPin(pin: String) {
+        if (!isValidPinFormat(pin)) return
+        val hashed = hashChatPin(pin)
+        context.themeDataStore.edit { prefs ->
+            prefs[chatLockPinHashKey] = hashed
+        }
+    }
+
+    suspend fun setShakeToHideEnabled(enabled: Boolean) {
+        context.themeDataStore.edit { prefs ->
+            prefs[shakeToHideKey] = enabled
+        }
+    }
+
+    companion object {
+        fun isValidPinFormat(pin: String): Boolean =
+            pin.length == 4 && pin.all { it.isDigit() }
+
+        fun hashChatPin(pin: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(("faizo_chat_pin_v1:$pin").toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { byte -> "%02x".format(byte) }
         }
     }
 }

@@ -189,7 +189,7 @@ class PendingUploadsStore(context: Context) {
 
             MessageType.VIDEO, MessageType.FILE -> uriExists(item.uriString)
 
-            MessageType.CALL_LOG, MessageType.POLL, MessageType.GAME -> false
+            MessageType.CALL_LOG, MessageType.POLL, MessageType.GAME, MessageType.COUNTDOWN -> false
         }
     }
 

@@ -4,9 +4,12 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import com.example.data.firebase.PhoneAndLookupUtils
 import com.example.data.firebase.ReleaseAppCheckStrategy
+import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.firebase.resolveAppCheckStrategy
 import com.example.data.media.ChatFileMetadataReader
 import com.example.data.media.FaizoCallForegroundService
+import com.example.data.media.VoiceEffect
+import com.example.data.media.VoiceEffectsProcessor
 import com.example.data.media.WebRtcMeshCallClient
 import com.example.data.nearby.MeshPacketDeduplicator
 import com.example.data.nearby.MeshPacketType
@@ -40,15 +43,30 @@ import com.example.data.repository.FaizoRepository
 import com.example.data.media.WebRtcVoiceCallClient
 import com.example.data.notifications.FaizoNotificationHelper
 import com.example.data.weather.OpenMeteoWeatherClient
+import com.example.data.weather.PrayerTimesCalculator
+import com.example.data.weather.PrayerWaqt
 import com.example.data.weather.SolarCalculator
+import com.example.security.ShakeDetectorMath
+import com.example.security.ShakeDetectorState
+import com.example.ui.components.ChatAnalyticsCalculator
+import com.example.ui.components.ChatBackupExporter
 import com.example.ui.components.ConnectFourLogic
+import com.example.ui.components.LudoColor
+import com.example.ui.components.LudoGameEngine
+import com.example.ui.components.LudoGameState
+import com.example.ui.components.LudoMode
+import com.example.ui.components.LudoPhase
+import com.example.ui.components.LudoPlayerSlot
+import com.example.ui.components.LudoTurnPhase
 import com.example.ui.components.OfflineCompassMath
 import com.example.ui.components.PRIVACY_CONTACT_EMAIL
 import com.example.ui.components.RpsGameLogic
 import com.example.ui.components.TicTacToeLogic
 import com.example.ui.components.TriviaQuizBank
+import com.example.ui.components.computeCountdownBreakdown
 import com.example.ui.components.extractLinkRanges
 import com.example.ui.components.isMissedOrDeclinedCallLog
+import com.example.widget.FaizoHomeWidgetStore
 import com.example.ui.components.isPdfDocument
 import com.example.ui.components.isVideoCallLog
 import com.example.ui.components.localizedCallLogDisplay
@@ -1314,5 +1332,397 @@ class ExampleUnitTest {
         val (emoji, condBn) = OpenMeteoWeatherClient.describeWeatherCode(95, isDay = true, isBangla = true)
         assertEquals("⛈️", emoji)
         assertTrue(condBn.contains("বজ্র"))
+    }
+
+    @Test
+    fun offlinePrayerCalculator_computesDhakaWaqtOrderHanafiAsrAndSehriIftar() {
+        val dhakaTz = java.util.TimeZone.getTimeZone("GMT+06:00")
+        val noonCal = java.util.Calendar.getInstance(dhakaTz).apply {
+            set(2026, java.util.Calendar.MARCH, 21, 13, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val hanafi = PrayerTimesCalculator.calculate(
+            latitude = 23.8103,
+            longitude = 90.4125,
+            hanafiAsr = true,
+            epochMillis = noonCal.timeInMillis,
+            timeZone = dhakaTz,
+        )
+        val standard = PrayerTimesCalculator.calculate(
+            latitude = 23.8103,
+            longitude = 90.4125,
+            hanafiAsr = false,
+            epochMillis = noonCal.timeInMillis,
+            timeZone = dhakaTz,
+        )
+
+        assertTrue(hanafi.fajrMinutesLocal < hanafi.sunriseMinutesLocal)
+        assertTrue(hanafi.sunriseMinutesLocal < hanafi.dhuhrMinutesLocal)
+        assertTrue(hanafi.dhuhrMinutesLocal < standard.asrMinutesLocal)
+        assertTrue(standard.asrMinutesLocal < hanafi.asrMinutesLocal)
+        assertTrue(hanafi.asrMinutesLocal < hanafi.maghribMinutesLocal)
+        assertTrue(hanafi.maghribMinutesLocal < hanafi.ishaMinutesLocal)
+
+        // At 1:00 PM in Dhaka during equinox, next prayer is ASR and daytime fasting counts toward Iftar
+        assertEquals(PrayerWaqt.ASR, hanafi.nextWaqt)
+        assertTrue(hanafi.isFastingWindowDay)
+        assertTrue(hanafi.minutesUntilNextWaqt > 0)
+        assertTrue(hanafi.minutesUntilIftarOrSehri > hanafi.minutesUntilNextWaqt)
+
+        // Late night (10:30 PM) -> next prayer wraps to Fajr / Sehri end
+        val nightCal = java.util.Calendar.getInstance(dhakaTz).apply {
+            set(2026, java.util.Calendar.MARCH, 21, 22, 30, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nightSnap = PrayerTimesCalculator.calculate(
+            latitude = 23.8103,
+            longitude = 90.4125,
+            hanafiAsr = true,
+            epochMillis = nightCal.timeInMillis,
+            timeZone = dhakaTz,
+        )
+        assertEquals(PrayerWaqt.FAJR, nightSnap.nextWaqt)
+        assertFalse(nightSnap.isFastingWindowDay)
+        assertTrue(nightSnap.minutesUntilIftarOrSehri in 240..500)
+    }
+
+    @Test
+    fun countdownHelperAndMessagePreview_computeBreakdownAndReachedState() {
+        val now = 1_770_000_000_000L
+        val target = now + ((2L * 86_400L) + (3L * 3_600L) + (15L * 60L) + 42L) * 1000L
+        val active = computeCountdownBreakdown(targetMillis = target, nowMillis = now)
+        assertFalse(active.isReached)
+        assertEquals(2L, active.days)
+        assertEquals(3L, active.hours)
+        assertEquals(15L, active.minutes)
+        assertEquals(42L, active.seconds)
+
+        val reached = computeCountdownBreakdown(targetMillis = now - 5000L, nowMillis = now)
+        assertTrue(reached.isReached)
+        assertEquals(0L, reached.days)
+        assertEquals(0L, reached.seconds)
+
+        val countdownMsg = ChatMessage(
+            id = "cd_1",
+            senderId = "u1",
+            text = "Cox's Bazar Tour",
+            messageType = MessageType.COUNTDOWN.raw,
+            countdownTargetMillis = target,
+            countdownEmoji = "✈️",
+        )
+        assertTrue(countdownMsg.isCountdownCard())
+        val snippet = FaizoRepository.previewSnippetFor(countdownMsg)
+        assertTrue(snippet.contains("✈️"))
+        assertTrue(snippet.contains("Cox's Bazar Tour"))
+    }
+
+    @Test
+    fun chatLockPinAndFilter_hideLockedFromNormalTabsAndHashPin() {
+        assertTrue(ThemePreferencesRepository.isValidPinFormat("2580"))
+        assertFalse(ThemePreferencesRepository.isValidPinFormat("258"))
+        assertFalse(ThemePreferencesRepository.isValidPinFormat("258a"))
+
+        val hash1 = ThemePreferencesRepository.hashChatPin("2580")
+        val hash2 = ThemePreferencesRepository.hashChatPin("2580")
+        val hashOther = ThemePreferencesRepository.hashChatPin("1357")
+        assertEquals(64, hash1.length)
+        assertEquals(hash1, hash2)
+        assertNotEquals(hash1, hashOther)
+
+        val directUnlocked = Conversation(id = "c_open", type = "direct", memberUids = listOf("u1", "u2"), unreadCounts = mapOf("u1" to 2L))
+        val directLocked = Conversation(id = "c_secret", type = "direct", memberUids = listOf("u1", "u3"), unreadCounts = mapOf("u1" to 5L))
+        val archivedChat = Conversation(id = "c_arch", type = "direct", memberUids = listOf("u1", "u4"), archivedBy = mapOf("u1" to true))
+        val allList = listOf(directUnlocked, directLocked, archivedChat)
+        val lockedIds = setOf("c_secret")
+
+        assertEquals(
+            listOf("c_open"),
+            ChatsViewModel.applyTypeFilter(allList, ChatFilter.ALL, "u1", lockedIds).map { it.id },
+        )
+        assertEquals(
+            listOf("c_open"),
+            ChatsViewModel.applyTypeFilter(allList, ChatFilter.UNREAD, "u1", lockedIds).map { it.id },
+        )
+        assertEquals(
+            listOf("c_arch"),
+            ChatsViewModel.applyTypeFilter(allList, ChatFilter.ARCHIVED, "u1", lockedIds).map { it.id },
+        )
+        assertEquals(
+            listOf("c_secret"),
+            ChatsViewModel.applyTypeFilter(allList, ChatFilter.LOCKED, "u1", lockedIds).map { it.id },
+        )
+    }
+
+    @Test
+    fun voiceEffectsProcessor_appliesAllFiltersAndBuildsValidWavHeader() {
+        val sampleRate = VoiceEffectsProcessor.SAMPLE_RATE_16K
+        val pcm = ShortArray(sampleRate / 2) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 12_000.0).toInt().toShort()
+        }
+
+        val normal = VoiceEffectsProcessor.applyEffect(pcm, VoiceEffect.NORMAL)
+        assertEquals(pcm.size, normal.size)
+
+        val robot = VoiceEffectsProcessor.applyEffect(pcm, VoiceEffect.ROBOT)
+        assertEquals(pcm.size, robot.size)
+
+        val chipmunk = VoiceEffectsProcessor.applyEffect(pcm, VoiceEffect.CHIPMUNK)
+        assertTrue(chipmunk.size < pcm.size)
+
+        val deep = VoiceEffectsProcessor.applyEffect(pcm, VoiceEffect.DEEP)
+        assertTrue(deep.size > pcm.size)
+
+        val echo = VoiceEffectsProcessor.applyEffect(pcm, VoiceEffect.ECHO)
+        assertTrue(echo.size > pcm.size)
+
+        val wav = VoiceEffectsProcessor.buildWavBytes(robot, sampleRate)
+        assertEquals(44 + robot.size * 2, wav.size)
+        assertEquals("wav", VoiceEffectsProcessor.decodeBase64AudioHeaderSniff(wav))
+        assertEquals("m4a", VoiceEffectsProcessor.decodeBase64AudioHeaderSniff(byteArrayOf(0, 0, 0, 24)))
+    }
+
+    @Test
+    fun homeWidgetStore_computesPrayerFastingAndPrivacyUnreadBadge() {
+        val dhakaTz = java.util.TimeZone.getTimeZone("GMT+06:00")
+        val noonCal = java.util.Calendar.getInstance(dhakaTz).apply {
+            set(2026, java.util.Calendar.MARCH, 21, 13, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val publicSnap = FaizoHomeWidgetStore.buildWidgetDisplaySnapshot(
+            cityKey = "dhaka",
+            latitude = 23.8103,
+            longitude = 90.4125,
+            hanafiAsr = true,
+            unreadCount = 4,
+            isBangla = false,
+            isPrivacyLocked = false,
+            nowMillis = noonCal.timeInMillis,
+            timeZone = dhakaTz,
+        )
+        assertTrue(publicSnap.cityLabel.contains("Dhaka"))
+        assertEquals("4 unread", publicSnap.unreadBadge)
+        assertEquals("Next: Asr", publicSnap.nextWaqtTitle)
+        assertEquals("Iftar", publicSnap.fastingLabel)
+
+        val lockedSnap = FaizoHomeWidgetStore.buildWidgetDisplaySnapshot(
+            cityKey = "chattogram",
+            latitude = 22.3569,
+            longitude = 91.7832,
+            hanafiAsr = true,
+            unreadCount = 9,
+            isBangla = true,
+            isPrivacyLocked = true,
+            nowMillis = noonCal.timeInMillis,
+            timeZone = dhakaTz,
+        )
+        assertTrue(lockedSnap.cityLabel.contains("চট্টগ্রাম"))
+        assertEquals("লকড", lockedSnap.unreadBadge)
+    }
+
+    @Test
+    fun chatAnalyticsAndBackupExporter_summarizeCountsReactionsAndTranscript() {
+        val dhakaTz = java.util.TimeZone.getTimeZone("GMT+06:00")
+        val cal = java.util.Calendar.getInstance(dhakaTz).apply {
+            set(2026, java.util.Calendar.MAY, 10, 21, 15, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val ts = com.google.firebase.Timestamp(java.util.Date(cal.timeInMillis))
+        val msgs = listOf(
+            ChatMessage(
+                id = "m1",
+                senderId = "u1",
+                senderName = "Tihan",
+                text = "Assalamu Alaikum",
+                messageType = MessageType.TEXT.raw,
+                reactions = mapOf("u2" to "❤️", "u3" to "🔥"),
+                createdAt = ts,
+            ),
+            ChatMessage(
+                id = "m2",
+                senderId = "u2",
+                senderName = "Mahib",
+                text = "",
+                messageType = MessageType.IMAGE.raw,
+                reactions = mapOf("u1" to "❤️"),
+                createdAt = ts,
+            ),
+            ChatMessage(
+                id = "m3",
+                senderId = "u1",
+                senderName = "Tihan",
+                text = "",
+                messageType = MessageType.VOICE.raw,
+                mediaDurationSec = 7L,
+                createdAt = ts,
+            ),
+        )
+        val stats = ChatAnalyticsCalculator.compute(
+            messages = msgs,
+            conversationTitle = "Dhaka Adda",
+            memberNames = mapOf("u1" to "Tihan", "u2" to "Mahib"),
+            isBangla = false,
+            timeZone = dhakaTz,
+        )
+        assertEquals(3, stats.totalMessages)
+        assertEquals(1, stats.mediaCount)
+        assertEquals(1, stats.voiceCount)
+        assertEquals("Tihan" to 2, stats.senderLeaderboard.first())
+        assertEquals("❤️" to 2, stats.topReactions.first())
+        assertEquals(21, stats.peakHour24)
+        assertEquals("9:00 PM", stats.peakHourLabel)
+        assertEquals("10 May 2026", stats.firstMessageDateLabel)
+
+        val txt = ChatBackupExporter.buildPlainTextTranscript(
+            conversationTitle = "Dhaka Adda",
+            messages = msgs,
+            memberNames = mapOf("u1" to "Tihan", "u2" to "Mahib"),
+            isBangla = false,
+            timeZone = dhakaTz,
+        )
+        assertTrue(txt.contains("FaizoWorld Chat Backup"))
+        assertTrue(txt.contains("Assalamu Alaikum"))
+        assertTrue(txt.contains("[Photo]"))
+        assertTrue(txt.contains("[Voice Note 7s]"))
+    }
+
+    @Test
+    fun shakeDetector_ignoresCalmMotionTriggersOnDoubleSpikeAndRespectsCooldown() {
+        assertEquals(1.0f, ShakeDetectorMath.computeGForce(0f, 9.80665f, 0f), 0.01f)
+
+        val detector = ShakeDetectorState(
+            thresholdG = 2.65f,
+            requiredSpikes = 2,
+            windowMs = 750L,
+            cooldownMs = 1_500L,
+            minSpikeSpacingMs = 120L,
+        )
+
+        // Normal resting / gentle tilt should not trigger
+        assertFalse(detector.onAcceleration(0.2f, 9.8f, 0.3f, 1_000L))
+        assertFalse(detector.onAcceleration(1.5f, 9.9f, 1.2f, 1_200L))
+
+        // First hard spike alone does not trigger
+        assertFalse(detector.onAcceleration(28f, 0f, 0f, 2_000L))
+        // Too-soon duplicate reading (< 120ms) is debounced
+        assertFalse(detector.onAcceleration(28f, 0f, 0f, 2_050L))
+        // Second distinct spike within 750ms window triggers panic decoy
+        assertTrue(detector.onAcceleration(0f, 30f, 0f, 2_250L))
+
+        // Cooldown prevents immediate retrigger
+        assertFalse(detector.onAcceleration(30f, 0f, 0f, 2_500L))
+        assertFalse(detector.onAcceleration(30f, 0f, 0f, 2_700L))
+    }
+
+    @Test
+    fun ludoGameEngine_geometryLobbyTurnLockCaptureSafeStarsAndFinishWork() {
+        // Board geometry: 52 unique outer coordinates inside 0..14 grid
+        assertEquals(52, LudoGameEngine.OUTER_TRACK_COORDS.size)
+        assertEquals(52, LudoGameEngine.OUTER_TRACK_COORDS.toSet().size)
+        assertTrue(LudoGameEngine.OUTER_TRACK_COORDS.all { (r, c) -> r in 0..14 && c in 0..14 })
+
+        // Safe global track indices include 4 colored starts + 4 stars = 8
+        assertEquals(8, LudoGameEngine.SAFE_GLOBAL_INDICES.size)
+
+        // 1v1 starts immediately in PLAYING with Red & Yellow
+        val oneVOne = LudoGameEngine.createInitial1v1("u1", "Rahim", "u2", "Karim")
+        assertEquals(LudoMode.ONE_VS_ONE, oneVOne.mode)
+        assertEquals(LudoPhase.PLAYING, oneVOne.phase)
+        assertEquals(LudoColor.RED, oneVOne.turnColor)
+        assertEquals(2, oneVOne.joinedSlotsInOrder().size)
+
+        // Group lobby requires >=2 players and prevents hijacking occupied seats
+        val lobby = LudoGameEngine.createInitialGroupLobby("u1", "Rahim")
+        assertEquals(LudoPhase.WAITING, lobby.phase)
+        assertNull(LudoGameEngine.startGroupMatch(lobby, "u1"))
+        assertNull(LudoGameEngine.joinLobbySlot(lobby, LudoColor.RED, "u2", "Karim"))
+
+        val joinedGreen = LudoGameEngine.joinLobbySlot(lobby, LudoColor.GREEN, "u2", "Karim")!!
+        val joinedBlue = LudoGameEngine.joinLobbySlot(joinedGreen, LudoColor.BLUE, "u3", "Nusrat")!!
+        val started = LudoGameEngine.startGroupMatch(joinedBlue, "u1")!!
+        assertEquals(LudoPhase.PLAYING, started.phase)
+        assertEquals(LudoColor.RED, started.turnColor)
+
+        // Turn lock: u2 cannot roll on u1's turn
+        assertNull(LudoGameEngine.applyRoll(started, "u2", 6))
+
+        // Rolling <6 with all tokens in base auto-passes to next player (Green / u2)
+        val autoPassed = LudoGameEngine.applyRoll(started, "u1", 4)!!
+        assertEquals(LudoColor.GREEN, autoPassed.turnColor)
+        assertEquals(LudoTurnPhase.NEED_ROLL, autoPassed.turnPhase)
+
+        // u2 rolls 6 -> unlocks token 0 from -1 to 0 & gets bonus roll
+        val u2Rolled6 = LudoGameEngine.applyRoll(autoPassed, "u2", 6)!!
+        assertEquals(LudoTurnPhase.NEED_MOVE, u2Rolled6.turnPhase)
+        val u2Unlocked = LudoGameEngine.applyMove(u2Rolled6, "u2", 0)!!
+        assertEquals(0, u2Unlocked.slot(LudoColor.GREEN).tokens[0])
+        assertEquals(LudoColor.GREEN, u2Unlocked.turnColor)
+        assertEquals(LudoTurnPhase.NEED_ROLL, u2Unlocked.turnPhase)
+
+        // Three consecutive 6s forfeit turn
+        val s1 = LudoGameEngine.applyMove(LudoGameEngine.applyRoll(started, "u1", 6)!!, "u1", 0)!!
+        val s2 = LudoGameEngine.applyMove(LudoGameEngine.applyRoll(s1, "u1", 6)!!, "u1", 0)!!
+        val s3 = LudoGameEngine.applyRoll(s2, "u1", 6)!!
+        assertEquals(LudoColor.GREEN, s3.turnColor)
+        assertEquals(0, s3.consecutiveSixes)
+
+        // Capture test: Red at relative step 10 (global 10, non-safe) vs Green at relative step 49 -> global (13+49)%52 = 10
+        val captureSetup = LudoGameState(
+            mode = LudoMode.ONE_VS_ONE,
+            phase = LudoPhase.PLAYING,
+            hostUid = "u1",
+            slots = mapOf(
+                LudoColor.RED to LudoPlayerSlot(LudoColor.RED, "u1", "Rahim", listOf(5, -1, -1, -1)),
+                LudoColor.GREEN to LudoPlayerSlot(LudoColor.GREEN),
+                LudoColor.YELLOW to LudoPlayerSlot(LudoColor.YELLOW, "u2", "Karim", listOf(36, -1, -1, -1)), // global (26+36)%52 = 10
+                LudoColor.BLUE to LudoPlayerSlot(LudoColor.BLUE),
+            ),
+            turnColor = LudoColor.RED,
+            turnPhase = LudoTurnPhase.NEED_ROLL,
+        )
+        val rolled5 = LudoGameEngine.applyRoll(captureSetup, "u1", 5)!!
+        val capturedState = LudoGameEngine.applyMove(rolled5, "u1", 0)!!
+        assertEquals(10, capturedState.slot(LudoColor.RED).tokens[0])
+        assertEquals(-1, capturedState.slot(LudoColor.YELLOW).tokens[0]) // Sent back to base
+        assertEquals(1, capturedState.slot(LudoColor.RED).captures)
+        assertEquals(LudoColor.RED, capturedState.turnColor) // Bonus roll after capture!
+
+        // Safe star protection: Yellow at relative step 34 -> global (26+34)%52 = 8 (STAR), Red moves from 3 to 8 -> NO capture
+        val safeStarSetup = captureSetup.copy(
+            slots = mapOf(
+                LudoColor.RED to LudoPlayerSlot(LudoColor.RED, "u1", "Rahim", listOf(3, -1, -1, -1)),
+                LudoColor.GREEN to LudoPlayerSlot(LudoColor.GREEN),
+                LudoColor.YELLOW to LudoPlayerSlot(LudoColor.YELLOW, "u2", "Karim", listOf(34, -1, -1, -1)), // global 8
+                LudoColor.BLUE to LudoPlayerSlot(LudoColor.BLUE),
+            ),
+        )
+        val rolled5Safe = LudoGameEngine.applyRoll(safeStarSetup, "u1", 5)!!
+        val afterSafeMove = LudoGameEngine.applyMove(rolled5Safe, "u1", 0)!!
+        assertEquals(8, afterSafeMove.slot(LudoColor.RED).tokens[0])
+        assertEquals(34, afterSafeMove.slot(LudoColor.YELLOW).tokens[0]) // Protected by star!
+        assertEquals(0, afterSafeMove.slot(LudoColor.RED).captures)
+
+        // Exact roll to enter HOME (56) and finish 1v1 match
+        val nearWinSetup = captureSetup.copy(
+            slots = mapOf(
+                LudoColor.RED to LudoPlayerSlot(LudoColor.RED, "u1", "Rahim", listOf(56, 56, 56, 54)),
+                LudoColor.GREEN to LudoPlayerSlot(LudoColor.GREEN),
+                LudoColor.YELLOW to LudoPlayerSlot(LudoColor.YELLOW, "u2", "Karim", listOf(10, -1, -1, -1)),
+                LudoColor.BLUE to LudoPlayerSlot(LudoColor.BLUE),
+            ),
+        )
+        // Rolling 4 cannot move token 3 (54 + 4 > 56) -> no valid move -> passes
+        assertEquals(LudoColor.YELLOW, LudoGameEngine.applyRoll(nearWinSetup, "u1", 4)!!.turnColor)
+        val winState = LudoGameEngine.applyMove(LudoGameEngine.applyRoll(nearWinSetup, "u1", 2)!!, "u1", 3)!!
+        assertEquals(LudoPhase.FINISHED, winState.phase)
+        assertEquals(listOf(LudoColor.RED, LudoColor.YELLOW), winState.finishOrder)
+
+        val ludoMsg = ChatMessage(
+            id = "ludo_1",
+            messageType = MessageType.GAME.raw,
+            gameKind = "ludo",
+            text = "🎲 Classic Ludo",
+        )
+        assertTrue(ludoMsg.isLudoGame())
+        assertEquals("🎲 Classic Ludo", FaizoRepository.previewSnippetFor(ludoMsg))
     }
 }

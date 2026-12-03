@@ -9,7 +9,9 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -332,35 +334,95 @@ object ChatImageCodec {
 }
 
 class VoiceNoteRecorder(private val context: Context) {
-    private var recorder: MediaRecorder? = null
-    private var outputFile: File? = null
+    private var audioRecord: AudioRecord? = null
+    private var captureThread: Thread? = null
+    private var pcmBuffer: ByteArrayOutputStream? = null
+    private val bufferLock = Any()
+
+    @Volatile
+    private var isCapturing: Boolean = false
+
+    @Volatile
+    private var latestAmplitude: Float = 0.08f
+
     private var startedAtMillis: Long = 0L
 
-    @Suppress("DEPRECATION")
     fun start(): Boolean {
         return try {
             cancel()
-            val file = File(context.cacheDir, "fw_voice_${System.currentTimeMillis()}.m4a")
-            val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                MediaRecorder()
+            val sampleRate = VoiceEffectsProcessor.SAMPLE_RATE_16K
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(4096)
+
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2,
+            )
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { record.release() }
+                return false
             }
-            mediaRecorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioSamplingRate(16000)
-                setAudioEncodingBitRate(24000)
-                setMaxDuration(MAX_VOICE_DURATION_MS)
-                setOutputFile(file.absolutePath)
-                prepare()
+
+            val stream = ByteArrayOutputStream(sampleRate * 4)
+            synchronized(bufferLock) {
+                pcmBuffer = stream
+            }
+            audioRecord = record
+            latestAmplitude = 0.08f
+            startedAtMillis = System.currentTimeMillis()
+            isCapturing = true
+            record.startRecording()
+
+            val maxPcmBytes = MAX_VOICE_DURATION_SEC.toInt() * sampleRate * 2
+            val thread = Thread {
+                val chunk = ShortArray(1024)
+                val byteChunk = ByteArray(chunk.size * 2)
+                while (isCapturing) {
+                    val read = try {
+                        record.read(chunk, 0, chunk.size)
+                    } catch (_: Exception) {
+                        -1
+                    }
+                    if (read > 0) {
+                        var sumSq = 0.0
+                        var outIdx = 0
+                        for (i in 0 until read) {
+                            val s = chunk[i]
+                            sumSq += s.toDouble() * s.toDouble()
+                            byteChunk[outIdx++] = (s.toInt() and 0xFF).toByte()
+                            byteChunk[outIdx++] = ((s.toInt() shr 8) and 0xFF).toByte()
+                        }
+                        val rms = kotlin.math.sqrt(sumSq / read.toDouble())
+                        latestAmplitude = (rms.toFloat() / 9000f).coerceIn(0.08f, 1f)
+
+                        synchronized(bufferLock) {
+                            val activeStream = pcmBuffer
+                            if (activeStream != null && activeStream.size() < maxPcmBytes) {
+                                val remaining = maxPcmBytes - activeStream.size()
+                                activeStream.write(byteChunk, 0, minOf(outIdx, remaining))
+                            }
+                        }
+                    } else if (read < 0) {
+                        break
+                    }
+                }
+            }.apply {
+                name = "FaizoVoicePcmCapture"
+                isDaemon = true
                 start()
             }
-            recorder = mediaRecorder
-            outputFile = file
-            startedAtMillis = System.currentTimeMillis()
+            captureThread = thread
             true
+        } catch (se: SecurityException) {
+            Log.e(MEDIA_TAG, "Missing microphone permission for AudioRecord", se)
+            cancel()
+            false
         } catch (e: Exception) {
             Log.e(MEDIA_TAG, "Failed to start voice note recording", e)
             cancel()
@@ -369,31 +431,39 @@ class VoiceNoteRecorder(private val context: Context) {
     }
 
     fun readAmplitudeNormalized(): Float {
-        return try {
-            val amp = recorder?.maxAmplitude ?: 0
-            (amp / 22000f).coerceIn(0.08f, 1f)
-        } catch (_: Exception) {
-            0.1f
-        }
+        return if (isCapturing) latestAmplitude.coerceIn(0.08f, 1f) else 0.08f
     }
 
-    fun stopAndEncodeBase64(): Pair<String, Long>? {
-        val activeRecorder = recorder ?: return null
-        val file = outputFile
-        val elapsedSec = ((System.currentTimeMillis() - startedAtMillis) / 1000L).coerceIn(1L, MAX_VOICE_DURATION_SEC)
+    fun stopAndExtractPcm(): Pair<ShortArray, Long>? {
+        val activeRecord = audioRecord ?: return null
+        val elapsedSec = ((System.currentTimeMillis() - startedAtMillis) / 1000L)
+            .coerceIn(1L, MAX_VOICE_DURATION_SEC)
         return try {
-            activeRecorder.stop()
-            activeRecorder.release()
-            recorder = null
-            if (file != null && file.exists() && file.length() > 0L) {
-                val bytes = file.readBytes()
-                file.delete()
-                outputFile = null
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                if (b64.length <= MAX_HARD_BASE64_CHARS) b64 to elapsedSec else null
-            } else {
-                null
+            isCapturing = false
+            runCatching { activeRecord.stop() }
+            captureThread?.join(450L)
+            captureThread = null
+            runCatching { activeRecord.release() }
+            audioRecord = null
+
+            val rawBytes = synchronized(bufferLock) {
+                val bytes = pcmBuffer?.toByteArray() ?: ByteArray(0)
+                pcmBuffer = null
+                bytes
             }
+            val sampleCount = rawBytes.size / 2
+            if (sampleCount < 1600) {
+                return null
+            }
+            val samples = ShortArray(sampleCount)
+            java.nio.ByteBuffer.wrap(rawBytes, 0, sampleCount * 2)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .asShortBuffer()
+                .get(samples)
+            val pcmDurationSec = (sampleCount.toLong() / VoiceEffectsProcessor.SAMPLE_RATE_16K.toLong())
+                .coerceAtLeast(1L)
+            val resolvedSec = maxOf(elapsedSec, pcmDurationSec).coerceIn(1L, MAX_VOICE_DURATION_SEC)
+            samples to resolvedSec
         } catch (e: Exception) {
             Log.w(MEDIA_TAG, "Failed to stop voice note recorder", e)
             cancel()
@@ -401,16 +471,39 @@ class VoiceNoteRecorder(private val context: Context) {
         }
     }
 
+    fun stopAndEncodeBase64(): Pair<String, Long>? {
+        val (samples, elapsedSec) = stopAndExtractPcm() ?: return null
+        return try {
+            val encodedBytes = VoiceEffectsProcessor.encodeM4aOrCompactWav(context, samples)
+            val b64 = Base64.encodeToString(encodedBytes, Base64.NO_WRAP)
+            if (b64.length <= MAX_HARD_BASE64_CHARS) b64 to elapsedSec else null
+        } catch (e: Exception) {
+            Log.w(MEDIA_TAG, "Failed to encode voice note", e)
+            null
+        }
+    }
+
     fun cancel() {
+        isCapturing = false
         try {
-            recorder?.reset()
-            recorder?.release()
+            audioRecord?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            captureThread?.join(250L)
+        } catch (_: Exception) {
+        }
+        captureThread = null
+        try {
+            audioRecord?.release()
         } catch (_: Exception) {
         } finally {
-            recorder = null
+            audioRecord = null
         }
-        outputFile?.delete()
-        outputFile = null
+        synchronized(bufferLock) {
+            pcmBuffer = null
+        }
+        latestAmplitude = 0.08f
     }
 }
 
@@ -483,7 +576,8 @@ class VoiceNotePlayer(private val context: Context) {
             }
 
             val bytes = Base64.decode(mediaData, Base64.DEFAULT)
-            val tempFile = File(context.cacheDir, "play_$messageId.m4a")
+            val ext = VoiceEffectsProcessor.decodeBase64AudioHeaderSniff(bytes)
+            val tempFile = File(context.cacheDir, "play_$messageId.$ext")
             tempFile.writeBytes(bytes)
             activeTempFile = tempFile
 

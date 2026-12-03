@@ -6,6 +6,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -13,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -113,6 +118,12 @@ import com.example.data.notifications.ScheduledMessagesStore
 import com.example.data.repository.AiChatHelperRepository
 import com.example.data.repository.FaizoRepository
 import com.example.security.BiometricLockHelper
+import com.example.security.PanicDecoyOverlay
+import com.example.security.ShakeDetectorState
+import com.example.ui.components.ChatPinDialog
+import com.example.widget.FaizoHomeWidgetProvider
+import com.example.widget.FaizoHomeWidgetStore
+import com.example.ui.components.ChatPinMode
 import com.example.ui.components.GlobalIncomingCallOverlay
 import com.example.ui.components.MyQrCodeDialog
 import com.example.ui.components.OfflineConnectivityBanner
@@ -246,6 +257,9 @@ fun FaizoWorldApp(
     val quietFocusEnabled by themePrefs.quietFocusEnabled.collectAsStateWithLifecycle(initialValue = false)
     val appLockEnabled by themePrefs.appLockEnabled.collectAsStateWithLifecycle(initialValue = false)
     val screenshotProtectionEnabled by themePrefs.screenshotProtectionEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val shakeToHideEnabled by themePrefs.shakeToHideEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val lockedConversationIds by themePrefs.lockedConversationIds.collectAsStateWithLifecycle(initialValue = emptySet())
+    val chatLockPinHash by themePrefs.chatLockPinHash.collectAsStateWithLifecycle(initialValue = null)
     var biometricStatusMessage by remember { mutableStateOf<String?>(null) }
     val isFirebaseReady = remember(context, auth) {
         auth != null ||
@@ -367,6 +381,9 @@ fun FaizoWorldApp(
                             quietFocusEnabled = quietFocusEnabled,
                             appLockEnabled = appLockEnabled,
                             screenshotProtectionEnabled = screenshotProtectionEnabled,
+                            shakeToHideEnabled = shakeToHideEnabled,
+                            lockedConversationIds = lockedConversationIds,
+                            chatLockPinHash = chatLockPinHash,
                             biometricStatusMessage = biometricStatusMessage,
                             deepLinkConversationId = deepLinkConversationId,
                             deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
@@ -412,6 +429,15 @@ fun FaizoWorldApp(
                             onToggleScreenshotProtection = { enabled ->
                                 scope.launch { themePrefs.setScreenshotProtectionEnabled(enabled) }
                             },
+                            onToggleShakeToHide = { enabled ->
+                                scope.launch { themePrefs.setShakeToHideEnabled(enabled) }
+                            },
+                            onToggleConversationLock = { convId, locked ->
+                                scope.launch { themePrefs.setConversationLocked(convId, locked) }
+                            },
+                            onSaveChatLockPin = { pin ->
+                                scope.launch { themePrefs.setChatLockPin(pin) }
+                            },
                             onDismissBiometricStatus = { biometricStatusMessage = null },
                         )
                     }
@@ -445,6 +471,9 @@ private fun AuthenticatedSessionHost(
     quietFocusEnabled: Boolean,
     appLockEnabled: Boolean,
     screenshotProtectionEnabled: Boolean,
+    shakeToHideEnabled: Boolean,
+    lockedConversationIds: Set<String>,
+    chatLockPinHash: String?,
     biometricStatusMessage: String?,
     deepLinkConversationId: String?,
     deepLinkAutoAcceptCallId: String?,
@@ -458,6 +487,9 @@ private fun AuthenticatedSessionHost(
     onToggleQuietFocus: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleScreenshotProtection: (Boolean) -> Unit,
+    onToggleShakeToHide: (Boolean) -> Unit,
+    onToggleConversationLock: (String, Boolean) -> Unit,
+    onSaveChatLockPin: (String) -> Unit,
     onDismissBiometricStatus: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -633,6 +665,9 @@ private fun AuthenticatedSessionHost(
                     quietFocusEnabled = quietFocusEnabled,
                     appLockEnabled = appLockEnabled,
                     screenshotProtectionEnabled = screenshotProtectionEnabled,
+                    shakeToHideEnabled = shakeToHideEnabled,
+                    lockedConversationIds = lockedConversationIds,
+                    chatLockPinHash = chatLockPinHash,
                     biometricStatusMessage = biometricStatusMessage,
                     deepLinkConversationId = deepLinkConversationId,
                     deepLinkAutoAcceptCallId = deepLinkAutoAcceptCallId,
@@ -646,6 +681,9 @@ private fun AuthenticatedSessionHost(
                     onToggleQuietFocus = onToggleQuietFocus,
                     onToggleAppLock = onToggleAppLock,
                     onToggleScreenshotProtection = onToggleScreenshotProtection,
+                    onToggleShakeToHide = onToggleShakeToHide,
+                    onToggleConversationLock = onToggleConversationLock,
+                    onSaveChatLockPin = onSaveChatLockPin,
                     onDismissBiometricStatus = onDismissBiometricStatus,
                     isSavingProfile = isSavingProfile,
                     isDeletingAccount = isDeletingAccount,
@@ -710,6 +748,9 @@ private fun MainShell(
     quietFocusEnabled: Boolean,
     appLockEnabled: Boolean,
     screenshotProtectionEnabled: Boolean,
+    shakeToHideEnabled: Boolean,
+    lockedConversationIds: Set<String>,
+    chatLockPinHash: String?,
     biometricStatusMessage: String?,
     deepLinkConversationId: String?,
     deepLinkAutoAcceptCallId: String?,
@@ -723,6 +764,9 @@ private fun MainShell(
     onToggleQuietFocus: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleScreenshotProtection: (Boolean) -> Unit,
+    onToggleShakeToHide: (Boolean) -> Unit,
+    onToggleConversationLock: (String, Boolean) -> Unit,
+    onSaveChatLockPin: (String) -> Unit,
     onDismissBiometricStatus: () -> Unit,
     isSavingProfile: Boolean,
     isDeletingAccount: Boolean,
@@ -793,6 +837,125 @@ private fun MainShell(
     var showMyQrDialog by remember { mutableStateOf(false) }
     var showQrScannerDialog by remember { mutableStateOf(false) }
     var qrScanNotice by remember { mutableStateOf<String?>(null) }
+
+    var isLockedFolderUnlocked by rememberSaveable { mutableStateOf(false) }
+    var unlockedLockedChatIds by remember { mutableStateOf(emptySet<String>()) }
+    var isPanicDecoyActive by rememberSaveable { mutableStateOf(false) }
+    var pendingPinDialog by remember { mutableStateOf<Pair<ChatPinMode, () -> Unit>?>(null) }
+
+    LaunchedEffect(totalUnread, appLanguage, isPanicDecoyActive) {
+        FaizoHomeWidgetStore.updateCacheAndRefresh(
+            context = context,
+            unreadCount = totalUnread,
+            isBangla = appLanguage == AppLanguage.BANGLA,
+            isPrivacyLocked = isPanicDecoyActive,
+        )
+    }
+
+    val shakeDetector = remember { ShakeDetectorState() }
+    DisposableEffect(shakeToHideEnabled, lifecycleOwner, context) {
+        if (!shakeToHideEnabled) {
+            shakeDetector.reset()
+            onDispose { }
+        } else {
+            val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val accel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            var isRegistered = false
+            val sensorListener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    if (event.values.size < 3) return
+                    val triggered = shakeDetector.onAcceleration(
+                        x = event.values[0],
+                        y = event.values[1],
+                        z = event.values[2],
+                        timestampMs = System.currentTimeMillis(),
+                    )
+                    if (triggered) {
+                        isPanicDecoyActive = true
+                        isLockedFolderUnlocked = false
+                        unlockedLockedChatIds = emptySet()
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+
+            fun registerAccel() {
+                if (!isRegistered && accel != null) {
+                    sensorManager.registerListener(sensorListener, accel, SensorManager.SENSOR_DELAY_UI)
+                    isRegistered = true
+                }
+            }
+
+            fun unregisterAccel() {
+                if (isRegistered) {
+                    sensorManager?.unregisterListener(sensorListener)
+                    isRegistered = false
+                }
+            }
+
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                registerAccel()
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> registerAccel()
+                    Lifecycle.Event.ON_PAUSE -> unregisterAccel()
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                unregisterAccel()
+            }
+        }
+    }
+
+    val canUseBiometricForChatLock = remember(context) { BiometricLockHelper.canAuthenticate(context) }
+    val requestChatLockAuth: (forcePinSetup: Boolean, onSuccess: () -> Unit) -> Unit = { forcePinSetup, onSuccess ->
+        val hasPin = !chatLockPinHash.isNullOrBlank()
+        val activity = context.findFragmentActivity()
+        when {
+            forcePinSetup || (!hasPin && !canUseBiometricForChatLock) -> {
+                pendingPinDialog = ChatPinMode.SETUP_NEW to onSuccess
+            }
+            canUseBiometricForChatLock && activity != null -> {
+                BiometricLockHelper.launchPrompt(
+                    activity = activity,
+                    title = strings.lockedChatsFolderTitle,
+                    subtitle = strings.lockedFolderSubtitle,
+                    onAuthenticated = onSuccess,
+                    onError = {
+                        val fallbackMode = if (hasPin) ChatPinMode.VERIFY else ChatPinMode.SETUP_NEW
+                        pendingPinDialog = fallbackMode to onSuccess
+                    },
+                )
+            }
+            else -> {
+                pendingPinDialog = ChatPinMode.VERIFY to onSuccess
+            }
+        }
+    }
+    val handleToggleChatLock: (conversationId: String, lock: Boolean) -> Unit = { convId, lock ->
+        if (lock) {
+            val hasAuth = !chatLockPinHash.isNullOrBlank() || canUseBiometricForChatLock
+            if (hasAuth) {
+                onToggleConversationLock(convId, true)
+                unlockedLockedChatIds = unlockedLockedChatIds - convId
+            } else {
+                requestChatLockAuth(false) {
+                    onToggleConversationLock(convId, true)
+                    unlockedLockedChatIds = unlockedLockedChatIds - convId
+                }
+            }
+        } else {
+            requestChatLockAuth(false) {
+                onToggleConversationLock(convId, false)
+                unlockedLockedChatIds = unlockedLockedChatIds - convId
+            }
+        }
+    }
 
     // Notification permission + foreground/background state
     var notificationsEnabled by remember {
@@ -892,7 +1055,11 @@ private fun MainShell(
                     messageChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context)
                     fullScreenIntentAllowed = checkFullScreenIntentAllowed()
                 }
-                Lifecycle.Event.ON_STOP -> isAppForeground = false
+                Lifecycle.Event.ON_STOP -> {
+                    isAppForeground = false
+                    isLockedFolderUnlocked = false
+                    unlockedLockedChatIds = emptySet()
+                }
                 else -> Unit
             }
         }
@@ -1182,6 +1349,10 @@ private fun MainShell(
                 NavHost(
                     navController = navController,
                     startDestination = ROUTE_HOME,
+                    enterTransition = { fadeIn(animationSpec = tween(durationMillis = 140)) },
+                    exitTransition = { fadeOut(animationSpec = tween(durationMillis = 110)) },
+                    popEnterTransition = { fadeIn(animationSpec = tween(durationMillis = 140)) },
+                    popExitTransition = { fadeOut(animationSpec = tween(durationMillis = 110)) },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
@@ -1228,6 +1399,19 @@ private fun MainShell(
                         ChatListScreen(
                             viewModel = chatsVm,
                             currentUserId = uid,
+                            lockedConversationIds = lockedConversationIds,
+                            isLockedFolderUnlocked = isLockedFolderUnlocked,
+                            onUnlockLockedFolderClick = {
+                                requestChatLockAuth(false) { isLockedFolderUnlocked = true }
+                            },
+                            onRelockFolderClick = {
+                                isLockedFolderUnlocked = false
+                                unlockedLockedChatIds = emptySet()
+                            },
+                            onChangeChatPinClick = {
+                                requestChatLockAuth(true) {}
+                            },
+                            onToggleLockConversation = handleToggleChatLock,
                             onConversationClick = openConversation,
                             onSearchMessageClick = openConversationMessage,
                             onNewChatClick = { showChooserSheet = true },
@@ -1271,6 +1455,7 @@ private fun MainShell(
                             fullScreenIntentAllowed = fullScreenIntentAllowed,
                             appLockEnabled = appLockEnabled,
                             screenshotProtectionEnabled = screenshotProtectionEnabled,
+                            shakeToHideEnabled = shakeToHideEnabled,
                             biometricStatusMessage = biometricStatusMessage,
                             isSavingProfile = isSavingProfile,
                             isDeletingAccount = isDeletingAccount,
@@ -1298,6 +1483,25 @@ private fun MainShell(
                             onRequestFullScreenIntentPermission = openFullScreenIntentSettings,
                             onToggleAppLock = onToggleAppLock,
                             onToggleScreenshotProtection = onToggleScreenshotProtection,
+                            onToggleShakeToHide = onToggleShakeToHide,
+                            onPreviewPanicDecoy = {
+                                isLockedFolderUnlocked = false
+                                unlockedLockedChatIds = emptySet()
+                                isPanicDecoyActive = true
+                            },
+                            onPinHomeWidgetClick = {
+                                FaizoHomeWidgetStore.updateCacheAndRefresh(
+                                    context = context,
+                                    unreadCount = totalUnread,
+                                    isBangla = appLanguage == AppLanguage.BANGLA,
+                                    isPrivacyLocked = isPanicDecoyActive,
+                                )
+                                if (FaizoHomeWidgetProvider.requestPinWidget(context)) {
+                                    strings.homeWidgetPinnedNotice
+                                } else {
+                                    strings.homeWidgetUnsupportedNotice
+                                }
+                            },
                             onDismissBiometricStatus = onDismissBiometricStatus,
                             onUpdateAvatar = onUpdateAvatar,
                             onRemoveAvatar = onRemoveAvatar,
@@ -1357,6 +1561,10 @@ private fun MainShell(
                                 }
                             },
                         )
+                        val isThisChatLocked = conversationId in lockedConversationIds
+                        val isThisChatUnlocked = !isThisChatLocked ||
+                            isLockedFolderUnlocked ||
+                            conversationId in unlockedLockedChatIds
                         ChatScreen(
                             viewModel = detailVm,
                             currentUser = currentUser,
@@ -1366,6 +1574,16 @@ private fun MainShell(
                             autoAcceptCallId = autoAcceptCallId,
                             openCallId = openCallId,
                             openCallSeq = openCallSeq,
+                            isChatLocked = isThisChatLocked,
+                            isChatSessionUnlocked = isThisChatUnlocked,
+                            onRequestUnlockChat = {
+                                requestChatLockAuth(false) {
+                                    unlockedLockedChatIds = unlockedLockedChatIds + conversationId
+                                }
+                            },
+                            onToggleChatLock = { shouldLock ->
+                                handleToggleChatLock(conversationId, shouldLock)
+                            },
                             onToggleQuietFocus = onToggleQuietFocus,
                             onSetUserBlocked = onSetUserBlocked,
                             onNavigateBack = { navController.popBackStack() },
@@ -1409,6 +1627,15 @@ private fun MainShell(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding(),
+            )
+        }
+
+        if (isPanicDecoyActive) {
+            PanicDecoyOverlay(
+                onExitDecoy = {
+                    isPanicDecoyActive = false
+                    shakeDetector.reset()
+                },
             )
         }
     }
@@ -1516,6 +1743,45 @@ private fun MainShell(
                 qrScanNotice = message
             },
             onDismiss = { showQrScannerDialog = false },
+        )
+    }
+
+    val activePinPrompt = pendingPinDialog
+    if (activePinPrompt != null) {
+        val (pinMode, onPinAuthSuccess) = activePinPrompt
+        ChatPinDialog(
+            mode = pinMode,
+            canUseBiometric = pinMode == ChatPinMode.VERIFY && canUseBiometricForChatLock && context.findFragmentActivity() != null,
+            onUseBiometricClick = {
+                val activity = context.findFragmentActivity()
+                if (activity != null) {
+                    pendingPinDialog = null
+                    BiometricLockHelper.launchPrompt(
+                        activity = activity,
+                        title = strings.lockedChatsFolderTitle,
+                        subtitle = strings.lockedFolderSubtitle,
+                        onAuthenticated = onPinAuthSuccess,
+                        onError = {
+                            pendingPinDialog = ChatPinMode.VERIFY to onPinAuthSuccess
+                        },
+                    )
+                }
+            },
+            onDismiss = { pendingPinDialog = null },
+            onVerifyPin = { entered ->
+                val expected = chatLockPinHash
+                val ok = !expected.isNullOrBlank() && ThemePreferencesRepository.hashChatPin(entered) == expected
+                if (ok) {
+                    pendingPinDialog = null
+                    onPinAuthSuccess()
+                }
+                ok
+            },
+            onSetupPin = { newPin ->
+                onSaveChatLockPin(newPin)
+                pendingPinDialog = null
+                onPinAuthSuccess()
+            },
         )
     }
 

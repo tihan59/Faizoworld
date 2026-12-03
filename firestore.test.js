@@ -1852,5 +1852,197 @@ test("In-chat Connect Four, Rock-Paper-Scissors, and Trivia Quiz rules enforceme
   );
 });
 
+test("Consecutive messages from same sender (including identical text & typing cleanup) succeed via Action 1 batch", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const convId = `direct_${ALICE_UID}_${BOB_UID}`;
+  const convRefAlice = aliceDb.collection("conversations").doc(convId);
+  const t0 = new Date(Date.now() - 8000);
+
+  await assertSucceeds(
+    convRefAlice.set({
+      type: "direct",
+      title: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberColorIndices: { [ALICE_UID]: 1, [BOB_UID]: 2 },
+      lastMessageText: "Started a new conversation",
+      lastMessageType: "text",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: t0,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      createdBy: ALICE_UID,
+      createdAt: t0,
+      updatedAt: t0,
+    })
+  );
+
+  // Alice sends 1st message right after creating conversation (lastMessageSenderId was ALREADY ALICE_UID!)
+  const t1 = new Date(Date.now() - 6000);
+  const batch1 = aliceDb.batch();
+  batch1.set(convRefAlice.collection("messages").doc("msg_seq_1"), {
+    conversationId: convId,
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    text: "Oi",
+    messageType: "text",
+    memberUids: [ALICE_UID, BOB_UID],
+    reactions: {},
+    createdAt: t1,
+  });
+  batch1.update(convRefAlice, {
+    lastMessageText: "Oi",
+    lastMessageType: "text",
+    lastMessageSenderId: ALICE_UID,
+    lastMessageAt: t1,
+    unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+    updatedAt: t1,
+  });
+  await assertSucceeds(batch1.commit());
+
+  // Alice sends 2nd consecutive message with identical text "Oi" AND unchanged lastMessageSenderId/Type
+  const t2 = new Date(Date.now() - 4000);
+  const batch2 = aliceDb.batch();
+  batch2.set(convRefAlice.collection("messages").doc("msg_seq_2"), {
+    conversationId: convId,
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    text: "Oi",
+    messageType: "text",
+    memberUids: [ALICE_UID, BOB_UID],
+    reactions: {},
+    createdAt: t2,
+  });
+  batch2.update(convRefAlice, {
+    lastMessageText: "Oi",
+    lastMessageType: "text",
+    lastMessageSenderId: ALICE_UID,
+    lastMessageAt: t2,
+    unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 2 },
+    updatedAt: t2,
+  });
+  await assertSucceeds(batch2.commit());
+
+  // Spoofing another user's lastMessageSenderId is still rejected
+  const t3 = new Date(Date.now() - 2000);
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).update({
+      lastMessageText: "Spoofed",
+      lastMessageType: "text",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: t3,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 3 },
+      updatedAt: t3,
+    })
+  );
+
+  // Unauthorized field tamper alongside message update is still rejected
+  await assertFails(
+    convRefAlice.update({
+      lastMessageText: "Tamper",
+      lastMessageType: "text",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: t3,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 3 },
+      updatedAt: t3,
+      [`archivedBy.${BOB_UID}`]: true,
+    })
+  );
+});
+
+test("Live Event Countdown message card creation, validation bounds, and immutability", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const convId = "conv_countdown_test";
+  const convRef = aliceDb.collection("conversations").doc(convId);
+  const t0 = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    convRef.set({
+      type: "direct",
+      title: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberColorIndices: { [ALICE_UID]: 1, [BOB_UID]: 2 },
+      lastMessageText: "New chat",
+      lastMessageType: "text",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: t0,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      createdBy: ALICE_UID,
+      createdAt: t0,
+      updatedAt: t0,
+    })
+  );
+
+  const t1 = new Date(Date.now() - 2000);
+  const targetMs = Date.now() + 86400 * 1000;
+  const msgRef = convRef.collection("messages").doc("cd_valid_1");
+  const batch = aliceDb.batch();
+  batch.set(msgRef, {
+    conversationId: convId,
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    text: "HSC Final Exam",
+    messageType: "countdown",
+    countdownTargetMillis: targetMs,
+    countdownEmoji: "📚",
+    memberUids: [ALICE_UID, BOB_UID],
+    reactions: {},
+    createdAt: t1,
+  });
+  batch.update(convRef, {
+    lastMessageText: "⏳ HSC Final Exam",
+    lastMessageType: "countdown",
+    lastMessageSenderId: ALICE_UID,
+    lastMessageAt: t1,
+    unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+    updatedAt: t1,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Reactions work on countdown cards
+  await assertSucceeds(msgRef.update({ [`reactions.${ALICE_UID}`]: "🔥" }));
+
+  // Missing countdownTargetMillis is rejected
+  await assertFails(
+    convRef.collection("messages").doc("cd_missing_ts").set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Trip to Cox's Bazar",
+      messageType: "countdown",
+      countdownEmoji: "🏖️",
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: t1,
+    })
+  );
+
+  // Out-of-bounds countdownTargetMillis is rejected
+  await assertFails(
+    convRef.collection("messages").doc("cd_bad_ts").set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Invalid year",
+      messageType: "countdown",
+      countdownTargetMillis: 1000,
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: t1,
+    })
+  );
+
+  // Countdown card text/timestamp cannot be edited post-send
+  await assertFails(
+    msgRef.update({
+      text: "Tampered Event",
+      editedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+
+
 
 

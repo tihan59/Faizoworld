@@ -41,6 +41,7 @@ class ChatsViewModel(
     private val _activeFilter = MutableStateFlow(ChatFilter.ALL)
     val activeFilter: StateFlow<ChatFilter> = _activeFilter.asStateFlow()
 
+    private val _lockedConversationIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
@@ -118,19 +119,20 @@ class ChatsViewModel(
             _searchQuery,
             _activeFilter,
             _remoteSearchState,
-        ) { rawState, query, filter, remoteState ->
+            _lockedConversationIds,
+        ) { rawState, query, filter, remoteState, lockedIds ->
             val trimmed = query.trim()
             if (trimmed.isBlank()) {
                 when (rawState) {
                     is UiState.Loading -> UiState.Loading
                     is UiState.Error -> rawState
-                    is UiState.Success -> UiState.Success(applyTypeFilter(rawState.data, filter, currentUserId))
+                    is UiState.Success -> UiState.Success(applyTypeFilter(rawState.data, filter, currentUserId, lockedIds))
                 }
             } else {
                 when (remoteState) {
                     is UiState.Success -> {
                         val matchedConversations = remoteState.data.map { it.conversation }
-                        UiState.Success(applyTypeFilter(matchedConversations, filter, currentUserId))
+                        UiState.Success(applyTypeFilter(matchedConversations, filter, currentUserId, lockedIds))
                     }
                     is UiState.Error -> remoteState
                     is UiState.Loading, null -> {
@@ -141,7 +143,7 @@ class ChatsViewModel(
                                 val quickMatches = rawState.data.filter { conv ->
                                     FaizoRepository.matchConversationMetadata(conv, currentUserId, trimmed) != null
                                 }
-                                UiState.Success(applyTypeFilter(quickMatches, filter, currentUserId))
+                                UiState.Success(applyTypeFilter(quickMatches, filter, currentUserId, lockedIds))
                             }
                         }
                     }
@@ -202,12 +204,12 @@ class ChatsViewModel(
         )
 
     val messageSearchHits: StateFlow<List<MessageSearchHit>> =
-        combine(_searchQuery, _activeFilter, _remoteSearchState) { query, filter, remoteState ->
+        combine(_searchQuery, _activeFilter, _remoteSearchState, _lockedConversationIds) { query, filter, remoteState, lockedIds ->
             if (query.trim().isBlank() || remoteState !is UiState.Success) {
                 emptyList()
             } else {
                 remoteState.data
-                    .filter { match -> applyTypeFilter(listOf(match.conversation), filter, currentUserId).isNotEmpty() }
+                    .filter { match -> applyTypeFilter(listOf(match.conversation), filter, currentUserId, lockedIds).isNotEmpty() }
                     .flatMap { match ->
                         val conv = match.conversation
                         val title = conv.displayTitle(currentUserId)
@@ -283,6 +285,12 @@ class ChatsViewModel(
 
     fun submitSearch() {
         runFirestoreSearch(_searchQuery.value, debounceMs = 0L)
+    }
+
+    fun updateLockedConversationIds(ids: Set<String>) {
+        if (_lockedConversationIds.value != ids) {
+            _lockedConversationIds.value = ids
+        }
     }
 
     fun selectFilter(filter: ChatFilter) {
@@ -390,15 +398,18 @@ class ChatsViewModel(
             conversations: List<Conversation>,
             filter: ChatFilter,
             currentUserId: String,
+            lockedConversationIds: Set<String> = emptySet(),
         ): List<Conversation> = conversations.filter { conv ->
+            val isLocked = conv.id in lockedConversationIds
             val isArchived = conv.isArchivedBy(currentUserId)
             when (filter) {
-                ChatFilter.ALL -> !isArchived
-                ChatFilter.DIRECT -> !isArchived && !conv.isGroup()
-                ChatFilter.GROUP -> !isArchived && conv.isGroup()
-                ChatFilter.UNREAD -> !isArchived && conv.unreadFor(currentUserId) > 0
-                ChatFilter.CALLS -> !isArchived
-                ChatFilter.ARCHIVED -> isArchived
+                ChatFilter.ALL -> !isLocked && !isArchived
+                ChatFilter.DIRECT -> !isLocked && !isArchived && !conv.isGroup()
+                ChatFilter.GROUP -> !isLocked && !isArchived && conv.isGroup()
+                ChatFilter.UNREAD -> !isLocked && !isArchived && conv.unreadFor(currentUserId) > 0
+                ChatFilter.CALLS -> !isLocked && !isArchived
+                ChatFilter.ARCHIVED -> !isLocked && isArchived
+                ChatFilter.LOCKED -> isLocked
             }
         }
 

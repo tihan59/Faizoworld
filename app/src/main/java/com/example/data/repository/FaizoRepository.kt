@@ -1093,6 +1093,7 @@ class FaizoRepository(
                 MessageType.CALL_LOG -> "📞 $trimmed"
                 MessageType.POLL -> "📊 $trimmed"
                 MessageType.GAME -> "🎮 Tic-Tac-Toe"
+                MessageType.COUNTDOWN -> "⏳ $trimmed"
                 MessageType.TEXT -> trimmed
             }.take(500)
 
@@ -1646,6 +1647,70 @@ class FaizoRepository(
         }
     }
 
+    suspend fun sendCountdownMessage(
+        conversation: Conversation,
+        senderName: String,
+        eventTitle: String,
+        targetMillis: Long,
+        emoji: String = "⏳",
+    ): Result<Unit> {
+        var docPath = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = eventTitle.trim().take(120)
+            require(cleanTitle.isNotBlank()) { "Event name cannot be blank." }
+            require(targetMillis in 946_684_800_000L..4_102_444_800_000L) {
+                "Countdown date must be between 2000 and 2100."
+            }
+            val cleanEmoji = emoji.trim().take(16).ifBlank { "⏳" }
+
+            val convRef = db.collection("conversations").document(conversation.id)
+            val msgRef = convRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val nextUnread = conversation.memberUids.associateWith { memberUid ->
+                if (memberUid == uid) 0L
+                else ((conversation.unreadCounts[memberUid] as? Number)?.toLong() ?: 0L) + 1L
+            }
+            val safeSenderName = senderName.trim().take(50).ifBlank { "Member" }
+
+            val msgPayload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "senderName" to safeSenderName,
+                "text" to cleanTitle,
+                "messageType" to MessageType.COUNTDOWN.raw,
+                "countdownTargetMillis" to targetMillis,
+                "countdownEmoji" to cleanEmoji,
+                "memberUids" to conversation.memberUids,
+                "reactions" to emptyMap<String, String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            val convUpdatePayload = buildMap<String, Any> {
+                put("lastMessageText", "$cleanEmoji $cleanTitle".take(500))
+                put("lastMessageType", MessageType.COUNTDOWN.raw)
+                put("lastMessageSenderId", uid)
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("unreadCounts", nextUnread)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (conversation.typingUpdatedAt.containsKey(uid)) {
+                    put("typingUpdatedAt.$uid", FieldValue.delete())
+                }
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, msgPayload)
+            batch.update(convRef, convUpdatePayload)
+            withTimeout(10_000L) { batch.commit().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun sendTicTacToeGame(
         conversation: Conversation,
         senderName: String,
@@ -2016,6 +2081,179 @@ class FaizoRepository(
                 .document(message.id)
                 .update(mapOf("gamePicks.$uid" to optionIndex.toString()))
                 .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendLudoGame(
+        conversation: Conversation,
+        senderName: String,
+    ): Result<Unit> {
+        var docPath = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val convRef = db.collection("conversations").document(conversation.id)
+            val msgRef = convRef.collection("messages").document()
+            docPath = msgRef.path
+
+            val nextUnread = conversation.memberUids.associateWith { memberUid ->
+                if (memberUid == uid) 0L
+                else ((conversation.unreadCounts[memberUid] as? Number)?.toLong() ?: 0L) + 1L
+            }
+            val safeSenderName = senderName.trim().take(24).ifBlank { "Member" }
+            val opponentUid = if (!conversation.isGroup()) {
+                conversation.memberUids.firstOrNull { it != uid }.orEmpty()
+            } else {
+                ""
+            }
+            val initialState = if (!conversation.isGroup() && opponentUid.isNotBlank()) {
+                val opponentName = conversation.memberNames[opponentUid]
+                    ?.trim()
+                    ?.take(24)
+                    ?.ifBlank { "Friend" }
+                    ?: "Friend"
+                com.example.ui.components.LudoGameEngine.createInitial1v1(
+                    creatorUid = uid,
+                    creatorName = safeSenderName,
+                    opponentUid = opponentUid,
+                    opponentName = opponentName,
+                )
+            } else {
+                com.example.ui.components.LudoGameEngine.createInitialGroupLobby(
+                    creatorUid = uid,
+                    creatorName = safeSenderName,
+                )
+            }
+
+            val msgPayload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "senderName" to safeSenderName,
+                "text" to "🎲 Classic Ludo",
+                "messageType" to MessageType.GAME.raw,
+                "gameKind" to "ludo",
+                "gameBoard" to initialState.toJson(),
+                "gameXUid" to uid,
+                "gameOUid" to opponentUid,
+                "gameTurn" to initialState.turnColor.key,
+                "gameWinner" to "",
+                "memberUids" to conversation.memberUids,
+                "reactions" to emptyMap<String, String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            val convUpdatePayload = buildMap<String, Any> {
+                put("lastMessageText", "🎲 Classic Ludo")
+                put("lastMessageType", MessageType.GAME.raw)
+                put("lastMessageSenderId", uid)
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("unreadCounts", nextUnread)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (conversation.typingUpdatedAt.containsKey(uid)) {
+                    put("typingUpdatedAt.$uid", FieldValue.delete())
+                }
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, msgPayload)
+            batch.update(convRef, convUpdatePayload)
+            withTimeout(10_000L) { batch.commit().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinLudoSlot(
+        conversationId: String,
+        messageId: String,
+        color: com.example.ui.components.LudoColor,
+        playerName: String,
+    ): Result<Unit> = updateLudoTransaction(conversationId, messageId) { state, uid ->
+        com.example.ui.components.LudoGameEngine.joinLobbySlot(
+            state = state,
+            color = color,
+            uid = uid,
+            name = playerName,
+        ) ?: error("Slot unavailable or match already started.")
+    }
+
+    suspend fun startLudoMatch(
+        conversationId: String,
+        messageId: String,
+    ): Result<Unit> = updateLudoTransaction(conversationId, messageId) { state, uid ->
+        com.example.ui.components.LudoGameEngine.startGroupMatch(
+            state = state,
+            requesterUid = uid,
+        ) ?: error("Need at least 2 players to start Ludo.")
+    }
+
+    suspend fun rollLudoDice(
+        conversationId: String,
+        messageId: String,
+        rollValue: Int,
+    ): Result<Unit> = updateLudoTransaction(conversationId, messageId) { state, uid ->
+        com.example.ui.components.LudoGameEngine.applyRoll(
+            state = state,
+            actorUid = uid,
+            roll = rollValue,
+        ) ?: error("Not your turn or dice already rolled.")
+    }
+
+    suspend fun moveLudoToken(
+        conversationId: String,
+        messageId: String,
+        tokenIndex: Int,
+    ): Result<Unit> = updateLudoTransaction(conversationId, messageId) { state, uid ->
+        com.example.ui.components.LudoGameEngine.applyMove(
+            state = state,
+            actorUid = uid,
+            tokenIndex = tokenIndex,
+        ) ?: error("Invalid token move or not your turn.")
+    }
+
+    private suspend fun updateLudoTransaction(
+        conversationId: String,
+        messageId: String,
+        transform: (com.example.ui.components.LudoGameState, String) -> com.example.ui.components.LudoGameState,
+    ): Result<Unit> {
+        val docPath = "conversations/$conversationId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val msgRef = db.collection("conversations")
+                .document(conversationId)
+                .collection("messages")
+                .document(messageId)
+
+            withTimeout(10_000L) {
+                db.runTransaction { tx ->
+                    val snap = tx.get(msgRef)
+                    val current = snap.toObject(ChatMessage::class.java)
+                        ?: error("Ludo match not found.")
+                    require(current.resolvedGameKind() == "ludo") { "Not a Ludo match." }
+                    val state = com.example.ui.components.LudoGameState.fromJson(current.gameBoard)
+                        ?: error("Corrupted Ludo state.")
+                    val nextState = transform(state, uid)
+                    val winnerUid = nextState.finishOrder.firstOrNull()
+                        ?.let { nextState.slot(it).uid }
+                        .orEmpty()
+                    tx.update(
+                        msgRef,
+                        mapOf(
+                            "gameBoard" to nextState.toJson(),
+                            "gameTurn" to nextState.turnColor.key,
+                            "gameWinner" to winnerUid,
+                        ),
+                    )
+                }.await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3229,8 +3467,10 @@ class FaizoRepository(
                     "connect4" -> "🔴 Connect Four"
                     "rps" -> "✊ Rock-Paper-Scissors"
                     "quiz" -> "🧠 ${trimmed.take(80)}"
+                    "ludo" -> "🎲 Classic Ludo"
                     else -> "🎮 Tic-Tac-Toe"
                 }
+                MessageType.COUNTDOWN -> "${message.countdownEmoji?.takeIf { it.isNotBlank() } ?: "⏳"} $trimmed"
                 MessageType.TEXT -> trimmed
             }.take(500).ifBlank { "Message" }
         }

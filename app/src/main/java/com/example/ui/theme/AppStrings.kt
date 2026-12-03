@@ -607,6 +607,129 @@ interface AppStrings {
     val weatherForecastLabel: String
     val weatherCopySummaryBtn: String
     val weatherCopiedNotice: String
+
+    // Offline Prayer & Sehri/Iftar Times (#5)
+    val prayerCardTitle: String
+    val prayerOfflineBadge: String
+    val prayerFajrLabel: String
+    val prayerSunriseLabel: String
+    val prayerDhuhrLabel: String
+    val prayerAsrLabel: String
+    val prayerMaghribLabel: String
+    val prayerIshaLabel: String
+    val prayerSehriEndLabel: String
+    val prayerIftarLabel: String
+    val prayerNextWaqtPrefix: String
+    val prayerHanafiAsrLabel: String
+    val prayerStandardAsrLabel: String
+    val prayerCopyScheduleBtn: String
+    val prayerCopiedNotice: String
+    val prayerTapDetailsHint: String
+
+    // Live Event Countdown Cards in Chat (#3)
+    val attachCountdownLabel: String
+    val countdownDialogTitle: String
+    val countdownEventTitleLabel: String
+    val countdownPresetHours2: String
+    val countdownPresetDays1: String
+    val countdownPresetDays7: String
+    val countdownPickDateTime: String
+    val countdownSendBtn: String
+    val countdownDaysShort: String
+    val countdownHoursShort: String
+    val countdownMinsShort: String
+    val countdownSecsShort: String
+    val countdownStartedBadge: String
+    val countdownLiveBadge: String
+
+    // Individual Chat Lock & Private Locked Folder (#7)
+    val filterLocked: String
+    val lockChatAction: String
+    val unlockChatAction: String
+    val lockedChatsFolderTitle: String
+    val lockedFolderSubtitle: String
+    val lockedChatGateTitle: String
+    val lockedChatGateSubtitle: String
+    val unlockFolderBtn: String
+    val unlockChatBtn: String
+    val relockFolderBtn: String
+    val emptyLockedTitle: String
+    val emptyLockedSubtitle: String
+    val chatPinSetupTitle: String
+    val chatPinSetupBody: String
+    val chatPinVerifyTitle: String
+    val chatPinPlaceholder: String
+    val chatPinWrongError: String
+    val chatPinInvalidError: String
+    val chatLockedNotice: String
+    val chatUnlockedNotice: String
+    val changeChatPinAction: String
+
+    // Voice Changer Studio (#1)
+    val voiceStudioBtnDesc: String
+    val voiceStudioTitle: String
+    val voiceStudioSubtitle: String
+    val voiceEffectNormal: String
+    val voiceEffectRobot: String
+    val voiceEffectChipmunk: String
+    val voiceEffectDeep: String
+    val voiceEffectEcho: String
+    val voicePreviewPlay: String
+    val voicePreviewStop: String
+    val voiceProcessingLabel: String
+
+    // Home Screen Widget (#2)
+    val homeWidgetTitle: String
+    val homeWidgetDesc: String
+    val homeWidgetPinBtn: String
+    val homeWidgetPinnedNotice: String
+    val homeWidgetUnsupportedNotice: String
+
+    // Chat Wrapped Stats & PDF Backup (#5)
+    val chatWrappedMenu: String
+    val chatWrappedTitle: String
+    val chatWrappedTotalMsgs: String
+    val chatWrappedMediaMsgs: String
+    val chatWrappedVoiceMsgs: String
+    val chatWrappedTopEmojis: String
+    val chatWrappedPeakHour: String
+    val chatWrappedSincePrefix: String
+    val chatWrappedShareBtn: String
+    val chatWrappedExportPdfBtn: String
+    val chatWrappedExportTxtBtn: String
+    val chatWrappedSavedNotice: String
+
+    // Shake-to-Hide Panic Privacy Mode (#7)
+    val shakeToHideTitle: String
+    val shakeToHideDesc: String
+    val shakeToHideTestBtn: String
+    val panicDecoyTitle: String
+    val panicDecoySubtitle: String
+    val panicDecoyHoldHint: String
+
+    // Classic Ludo (#8)
+    val ludoTitle: String
+    val ludoSubtitle: String
+    val ludo1v1Tag: String
+    val ludoGroupTag: String
+    val ludoWaitingBadge: String
+    val ludoLiveBadge: String
+    val ludoFinishedBadge: String
+    val ludoJoinPrefix: String
+    val ludoStartGame: String
+    val ludoNeedTwoPlayers: String
+    val ludoPlayTurn: String
+    val ludoOpenBoard: String
+    val ludoRematch: String
+    val ludoRollDice: String
+    val ludoPickTokenHint: String
+    val ludoWaitingOpponent: String
+    val ludoYourTurn: String
+    val ludoChatTitle: String
+    val ludoChatPlaceholder: String
+    val ludoPodiumTitle: String
+    val ludoCapturesLabel: String
+    val ludoSixesLabel: String
 }
 
 private object EnglishAppStrings : AppStrings {
@@ -1182,6 +1305,121 @@ private object EnglishAppStrings : AppStrings {
     override val weatherForecastLabel = "4-Day Outlook"
     override val weatherCopySummaryBtn = "Copy Weather"
     override val weatherCopiedNotice = "Weather summary copied"
+
+    override val prayerCardTitle = "Prayer & Sehri / Iftar"
+    override val prayerOfflineBadge = "Offline • Karachi"
+    override val prayerFajrLabel = "Fajr"
+    override val prayerSunriseLabel = "Sunrise"
+    override val prayerDhuhrLabel = "Dhuhr"
+    override val prayerAsrLabel = "Asr"
+    override val prayerMaghribLabel = "Maghrib"
+    override val prayerIftarLabel = "Iftar"
+    override val prayerSehriEndLabel = "Sehri Ends"
+    override val prayerIshaLabel = "Isha"
+    override val prayerNextWaqtPrefix = "Next:"
+    override val prayerHanafiAsrLabel = "Hanafi Asr (BD)"
+    override val prayerStandardAsrLabel = "Standard Asr"
+    override val prayerCopyScheduleBtn = "Copy Times"
+    override val prayerCopiedNotice = "Prayer schedule copied"
+    override val prayerTapDetailsHint = "Tap for full schedule & Hanafi switch"
+
+    override val attachCountdownLabel = "Event Countdown"
+    override val countdownDialogTitle = "Create Event Countdown"
+    override val countdownEventTitleLabel = "Event name (e.g. Exam, Trip)"
+    override val countdownPresetHours2 = "In 2 hrs"
+    override val countdownPresetDays1 = "Tomorrow"
+    override val countdownPresetDays7 = "In 7 days"
+    override val countdownPickDateTime = "Pick Date & Time"
+    override val countdownSendBtn = "Send Countdown"
+    override val countdownDaysShort = "d"
+    override val countdownHoursShort = "h"
+    override val countdownMinsShort = "m"
+    override val countdownSecsShort = "s"
+    override val countdownStartedBadge = "Event Started / Reached!"
+    override val countdownLiveBadge = "LIVE COUNTDOWN"
+
+    override val filterLocked = "Locked"
+    override val lockChatAction = "Lock chat"
+    override val unlockChatAction = "Unlock chat"
+    override val lockedChatsFolderTitle = "Private Locked Chats"
+    override val lockedFolderSubtitle = "Verify fingerprint or 4-digit PIN to view your locked chats."
+    override val lockedChatGateTitle = "This chat is locked"
+    override val lockedChatGateSubtitle = "Verify fingerprint or 4-digit Chat PIN to read messages."
+    override val unlockFolderBtn = "Unlock Private Folder"
+    override val unlockChatBtn = "Unlock Chat"
+    override val relockFolderBtn = "Lock Folder"
+    override val emptyLockedTitle = "No locked chats yet"
+    override val emptyLockedSubtitle = "Long-press any chat or use the ⋮ menu inside a chat to lock it here."
+    override val chatPinSetupTitle = "Set 4-Digit Chat Lock PIN"
+    override val chatPinSetupBody = "Used to lock and unlock individual private chats and your Locked folder."
+    override val chatPinVerifyTitle = "Enter Chat Lock PIN"
+    override val chatPinPlaceholder = "4-digit PIN (e.g. 2580)"
+    override val chatPinWrongError = "Incorrect 4-digit PIN. Try again."
+    override val chatPinInvalidError = "Please enter exactly 4 digits."
+    override val chatLockedNotice = "Chat locked & moved to Locked folder"
+    override val chatUnlockedNotice = "Chat unlocked"
+    override val changeChatPinAction = "Change Chat PIN"
+
+    override val voiceStudioBtnDesc = "Voice effects studio"
+    override val voiceStudioTitle = "Voice Changer Studio"
+    override val voiceStudioSubtitle = "Pick an offline sound filter and preview before sending."
+    override val voiceEffectNormal = "Normal"
+    override val voiceEffectRobot = "Robot"
+    override val voiceEffectChipmunk = "Chipmunk"
+    override val voiceEffectDeep = "Deep"
+    override val voiceEffectEcho = "Echo"
+    override val voicePreviewPlay = "Preview"
+    override val voicePreviewStop = "Stop"
+    override val voiceProcessingLabel = "Preparing audio..."
+
+    override val homeWidgetTitle = "Home Screen Widget"
+    override val homeWidgetDesc = "See next Prayer/Iftar time and unread chats right on your phone home screen."
+    override val homeWidgetPinBtn = "Pin Home Widget"
+    override val homeWidgetPinnedNotice = "Confirm widget placement on your home screen."
+    override val homeWidgetUnsupportedNotice = "Long-press your home screen and add FaizoWorld from Widgets."
+
+    override val chatWrappedMenu = "Chat Wrapped & PDF"
+    override val chatWrappedTitle = "Chat Wrapped"
+    override val chatWrappedTotalMsgs = "Messages"
+    override val chatWrappedMediaMsgs = "Media"
+    override val chatWrappedVoiceMsgs = "Voice"
+    override val chatWrappedTopEmojis = "Top Reactions"
+    override val chatWrappedPeakHour = "Peak Hour"
+    override val chatWrappedSincePrefix = "Chatting since"
+    override val chatWrappedShareBtn = "Share Summary"
+    override val chatWrappedExportPdfBtn = "Save PDF Backup"
+    override val chatWrappedExportTxtBtn = "Export .TXT"
+    override val chatWrappedSavedNotice = "Backup saved in Downloads/FaizoWorld"
+
+    override val shakeToHideTitle = "Shake-to-Hide Privacy Mode"
+    override val shakeToHideDesc = "Firmly shake your phone to instantly hide chats behind a harmless Study Notes screen."
+    override val shakeToHideTestBtn = "Preview Decoy Screen"
+    override val panicDecoyTitle = "Quick Study & Unit Notes"
+    override val panicDecoySubtitle = "Offline formulas & rough scratchpad"
+    override val panicDecoyHoldHint = "Long-press lock icon in top-right to return to FaizoWorld"
+
+    override val ludoTitle = "Classic Ludo"
+    override val ludoSubtitle = "Real-time 1v1 or up to 4 players in groups"
+    override val ludo1v1Tag = "1v1"
+    override val ludoGroupTag = "Group 4P"
+    override val ludoWaitingBadge = "WAITING"
+    override val ludoLiveBadge = "LIVE"
+    override val ludoFinishedBadge = "FINISHED 🏆"
+    override val ludoJoinPrefix = "Join"
+    override val ludoStartGame = "Start Game"
+    override val ludoNeedTwoPlayers = "Need 2+ Players"
+    override val ludoPlayTurn = "Play Turn 🎲"
+    override val ludoOpenBoard = "Open Board"
+    override val ludoRematch = "Rematch"
+    override val ludoRollDice = "ROLL DICE 🎲"
+    override val ludoPickTokenHint = "Tap a glowing token to move"
+    override val ludoWaitingOpponent = "Waiting for turn..."
+    override val ludoYourTurn = "Your Turn!"
+    override val ludoChatTitle = "Match Chat"
+    override val ludoChatPlaceholder = "Say something in chat..."
+    override val ludoPodiumTitle = "Match Podium"
+    override val ludoCapturesLabel = "Captures"
+    override val ludoSixesLabel = "Sixes"
 }
 
 private object BanglaAppStrings : AppStrings {
@@ -1757,4 +1995,119 @@ private object BanglaAppStrings : AppStrings {
     override val weatherForecastLabel = "৪ দিনের পূর্বাভাস"
     override val weatherCopySummaryBtn = "রিপোর্ট কপি"
     override val weatherCopiedNotice = "আবহাওয়ার সারাংশ কপি হয়েছে"
+
+    override val prayerCardTitle = "নামাজ ও সেহরি-ইফতার"
+    override val prayerOfflineBadge = "অফলাইন • করাচি"
+    override val prayerFajrLabel = "ফজর"
+    override val prayerSunriseLabel = "সূর্যোদয়"
+    override val prayerDhuhrLabel = "যোহর"
+    override val prayerAsrLabel = "আসর"
+    override val prayerMaghribLabel = "মাগরিব"
+    override val prayerIshaLabel = "এশা"
+    override val prayerSehriEndLabel = "সেহরি শেষ"
+    override val prayerIftarLabel = "ইফতার"
+    override val prayerNextWaqtPrefix = "পরবর্তী:"
+    override val prayerHanafiAsrLabel = "হানাফি আসর (বাংলাদেশ)"
+    override val prayerStandardAsrLabel = "সাধারণ আসর"
+    override val prayerCopyScheduleBtn = "সময় কপি"
+    override val prayerCopiedNotice = "নামাজ ও ইফতারের সময় কপি হয়েছে"
+    override val prayerTapDetailsHint = "সম্পূর্ণ সময়সূচি ও হানাফি সেটিংস দেখতে ট্যাপ করুন"
+
+    override val attachCountdownLabel = "ইভেন্ট কাউন্টডাউন"
+    override val countdownDialogTitle = "ইভেন্ট কাউন্টডাউন তৈরি করুন"
+    override val countdownEventTitleLabel = "ইভেন্টের নাম (যেমন: পরীক্ষা, ট্রিপ)"
+    override val countdownPresetHours2 = "২ ঘণ্টা পর"
+    override val countdownPresetDays1 = "আগামীকাল"
+    override val countdownPresetDays7 = "৭ দিন পর"
+    override val countdownPickDateTime = "তারিখ ও সময় বাছুন"
+    override val countdownSendBtn = "কাউন্টডাউন পাঠান"
+    override val countdownDaysShort = "দিন"
+    override val countdownHoursShort = "ঘ"
+    override val countdownMinsShort = "মি"
+    override val countdownSecsShort = "সে"
+    override val countdownStartedBadge = "ইভেন্ট শুরু হয়েছে / সম্পন্ন!"
+    override val countdownLiveBadge = "লাইভ কাউন্টডাউন"
+
+    override val filterLocked = "লকড"
+    override val lockChatAction = "চ্যাট লক করুন"
+    override val unlockChatAction = "লক খুলুন"
+    override val lockedChatsFolderTitle = "প্রাইভেট লকড চ্যাট"
+    override val lockedFolderSubtitle = "লক করা চ্যাট দেখতে ফিঙ্গারপ্রিন্ট বা ৪-সংখ্যার পিন দিন।"
+    override val lockedChatGateTitle = "এই চ্যাটটি লক করা আছে"
+    override val lockedChatGateSubtitle = "মেসেজ পড়তে ফিঙ্গারপ্রিন্ট বা ৪-সংখ্যার চ্যাট পিন দিয়ে খুলুন।"
+    override val unlockFolderBtn = "প্রাইভেট ফোল্ডার খুলুন"
+    override val unlockChatBtn = "চ্যাট আনলক করুন"
+    override val relockFolderBtn = "আবার লক করুন"
+    override val emptyLockedTitle = "এখনো কোনো লক করা চ্যাট নেই"
+    override val emptyLockedSubtitle = "যেকোনো চ্যাটে লং-প্রেস করে অথবা চ্যাটের ⋮ মেনু থেকে প্রাইভেট লক চালু করুন।"
+    override val chatPinSetupTitle = "৪-সংখ্যার চ্যাট লক পিন দিন"
+    override val chatPinSetupBody = "প্রাইভেট চ্যাট ও লকড ফোল্ডার খুলতে এই পিনটি কাজে লাগবে।"
+    override val chatPinVerifyTitle = "চ্যাট লক পিন দিন"
+    override val chatPinPlaceholder = "৪-সংখ্যার পিন (যেমন: 2580)"
+    override val chatPinWrongError = "পিন মেলেনি। আবার চেষ্টা করুন।"
+    override val chatPinInvalidError = "সঠিক ৪ সংখ্যার পিন লিখুন।"
+    override val chatLockedNotice = "চ্যাট লক হয়েছে এবং লকড ফোল্ডারে গেছে"
+    override val chatUnlockedNotice = "চ্যাটের লক খোলা হয়েছে"
+    override val changeChatPinAction = "চ্যাট পিন বদলান"
+
+    override val voiceStudioBtnDesc = "ভয়েস ইফেক্ট স্টুডিও"
+    override val voiceStudioTitle = "ভয়েস চেঞ্জার স্টুডিও"
+    override val voiceStudioSubtitle = "পাঠানোর আগে অফলাইন ইফেক্ট বাছুন ও শুনে দেখুন।"
+    override val voiceEffectNormal = "সাধারণ"
+    override val voiceEffectRobot = "রোবট"
+    override val voiceEffectChipmunk = "চিপমাঙ্ক"
+    override val voiceEffectDeep = "গম্ভীর"
+    override val voiceEffectEcho = "ইকো"
+    override val voicePreviewPlay = "শুনে দেখুন"
+    override val voicePreviewStop = "থামান"
+    override val voiceProcessingLabel = "অডিও তৈরি হচ্ছে..."
+
+    override val homeWidgetTitle = "হোম-স্ক্রিন উইজেট"
+    override val homeWidgetDesc = "অ্যাপ না খুলেই ফোনের হোম স্ক্রিনে পরবর্তী নামাজ/ইফতার ও আনরিড মেসেজ দেখুন।"
+    override val homeWidgetPinBtn = "উইজেট যোগ করুন"
+    override val homeWidgetPinnedNotice = "হোম স্ক্রিনে উইজেট বসানোর অনুমোদন দিন।"
+    override val homeWidgetUnsupportedNotice = "ফোনের হোম স্ক্রিনে লং-প্রেস করে Widgets থেকে FaizoWorld যোগ করুন।"
+
+    override val chatWrappedMenu = "চ্যাট র‍্যাপড ও PDF"
+    override val chatWrappedTitle = "চ্যাট র‍্যাপড"
+    override val chatWrappedTotalMsgs = "মোট মেসেজ"
+    override val chatWrappedMediaMsgs = "মিডিয়া"
+    override val chatWrappedVoiceMsgs = "ভয়েস"
+    override val chatWrappedTopEmojis = "সেরা রিঅ্যাকশন"
+    override val chatWrappedPeakHour = "সবচেয়ে অ্যাক্টিভ"
+    override val chatWrappedSincePrefix = "কথোপকথন শুরু:"
+    override val chatWrappedShareBtn = "সারাংশ শেয়ার"
+    override val chatWrappedExportPdfBtn = "PDF ব্যাকআপ"
+    override val chatWrappedExportTxtBtn = ".TXT এক্সপোর্ট"
+    override val chatWrappedSavedNotice = "ব্যাকআপ Downloads/FaizoWorld-এ সেভ হয়েছে"
+
+    override val shakeToHideTitle = "শেক-টু-হাইড প্রাইভেসি মোড"
+    override val shakeToHideDesc = "ফোন একবার জোরে ঝাঁকালেই সাথে সাথে চ্যাট লুকিয়ে সাধারণ নোটস স্ক্রিন দেখাবে।"
+    override val shakeToHideTestBtn = "প্রিভিউ দেখুন"
+    override val panicDecoyTitle = "দ্রুত স্টাডি ও ইউনিট নোটস"
+    override val panicDecoySubtitle = "অফলাইন ফর্মুলা ও রাফ নোটপ্যাড"
+    override val panicDecoyHoldHint = "FaizoWorld-এ ফিরতে ওপরে ডানের লক আইকনে লং-প্রেস করুন"
+
+    override val ludoTitle = "ক্লাসিক লুডো"
+    override val ludoSubtitle = "১ বনাম ১ অথবা গ্রুপে ২ থেকে ৪ জন রিয়েল-টাইম খেলুন"
+    override val ludo1v1Tag = "১ বনাম ১"
+    override val ludoGroupTag = "গ্রুপ ৪ জন"
+    override val ludoWaitingBadge = "অপেক্ষায়"
+    override val ludoLiveBadge = "লাইভ"
+    override val ludoFinishedBadge = "সমাপ্ত 🏆"
+    override val ludoJoinPrefix = "যোগ দিন"
+    override val ludoStartGame = "খেলা শুরু"
+    override val ludoNeedTwoPlayers = "কমপক্ষে ২ জন দরকার"
+    override val ludoPlayTurn = "আপনার দান 🎲"
+    override val ludoOpenBoard = "বোর্ড খুলুন"
+    override val ludoRematch = "আবার খেলুন"
+    override val ludoRollDice = "ছক্কা চালুন 🎲"
+    override val ludoPickTokenHint = "জ্বলজ্বলে গুটিতে ট্যাপ করুন"
+    override val ludoWaitingOpponent = "অন্যের চালের অপেক্ষা..."
+    override val ludoYourTurn = "আপনার চাল!"
+    override val ludoChatTitle = "ম্যাচ চ্যাট"
+    override val ludoChatPlaceholder = "ম্যাচ চলাকালীন মেসেজ লিখুন..."
+    override val ludoPodiumTitle = "বিজয়ী তালিকা"
+    override val ludoCapturesLabel = "ক্যাপচার"
+    override val ludoSixesLabel = "ছক্কা"
 }

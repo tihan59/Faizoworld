@@ -1182,6 +1182,28 @@ class ChatDetailViewModel(
         }
     }
 
+    fun sendCountdownMessage(
+        conversation: Conversation,
+        senderName: String,
+        eventTitle: String,
+        targetMillis: Long,
+        emoji: String,
+    ) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val result = repository.sendCountdownMessage(
+                conversation = conversation,
+                senderName = senderName,
+                eventTitle = eventTitle,
+                targetMillis = targetMillis,
+                emoji = emoji,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Failed to send countdown card.")
+            }
+        }
+    }
+
     fun sendTicTacToeGame(conversation: Conversation, senderName: String) {
         viewModelScope.launch {
             _actionError.value = null
@@ -1293,6 +1315,86 @@ class ChatDetailViewModel(
                 _actionError.value = friendlyFirestoreMessage(err, "Could not submit quiz answer.")
             }
         }
+    }
+
+    fun sendLudoGame(conversation: Conversation, senderName: String) {
+        viewModelScope.launch {
+            _actionError.value = null
+            val result = repository.sendLudoGame(
+                conversation = conversation,
+                senderName = senderName,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Failed to start Classic Ludo.")
+            }
+        }
+    }
+
+    fun joinLudoSlot(
+        messageId: String,
+        color: com.example.ui.components.LudoColor,
+        playerName: String,
+    ) {
+        viewModelScope.launch {
+            val result = repository.joinLudoSlot(
+                conversationId = conversationId,
+                messageId = messageId,
+                color = color,
+                playerName = playerName,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not join Ludo slot.")
+            }
+        }
+    }
+
+    fun startLudoMatch(messageId: String) {
+        viewModelScope.launch {
+            val result = repository.startLudoMatch(
+                conversationId = conversationId,
+                messageId = messageId,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not start Ludo match.")
+            }
+        }
+    }
+
+    fun rollLudoDice(messageId: String) {
+        viewModelScope.launch {
+            val roll = kotlin.random.Random.nextInt(1, 7)
+            val result = repository.rollLudoDice(
+                conversationId = conversationId,
+                messageId = messageId,
+                rollValue = roll,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not roll dice.")
+            }
+        }
+    }
+
+    fun moveLudoToken(messageId: String, tokenIndex: Int) {
+        viewModelScope.launch {
+            val result = repository.moveLudoToken(
+                conversationId = conversationId,
+                messageId = messageId,
+                tokenIndex = tokenIndex,
+            )
+            result.onFailure { err ->
+                _actionError.value = friendlyFirestoreMessage(err, "Could not move token.")
+            }
+        }
+    }
+
+    fun sendLudoQuickChat(conversation: Conversation, senderName: String, messageText: String) {
+        val clean = messageText.trim()
+        if (clean.isEmpty()) return
+        sendMessage(
+            conversation = conversation,
+            senderName = senderName,
+            overrideText = clean,
+        )
     }
 
     fun toggleMessageStar(message: ChatMessage) {

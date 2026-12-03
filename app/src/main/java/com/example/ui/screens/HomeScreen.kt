@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.UserProfile
+import com.example.ui.components.HomePrayerTimesSection
 import com.example.ui.components.HomeWeatherSolarSection
 import com.example.ui.components.SoftElevatedCard
 import com.example.ui.components.UserAvatar
@@ -186,6 +187,10 @@ fun HomeScreen(
 
             item {
                 HomeWeatherSolarSection()
+            }
+
+            item {
+                HomePrayerTimesSection()
             }
 
             item {

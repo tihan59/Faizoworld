@@ -47,8 +47,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,10 +91,13 @@ fun HomeWeatherSolarSection(
     val strings = rememberAppStrings()
     val scope = rememberCoroutineScope()
 
-    val savedLoc = remember { OpenMeteoWeatherClient.loadSavedLocation(context) }
-    var selectedPresetKey by remember { mutableStateOf(savedLoc.first) }
-    var lat by remember { mutableDoubleStateOf(savedLoc.second) }
-    var lon by remember { mutableDoubleStateOf(savedLoc.third) }
+    LaunchedEffect(Unit) {
+        OpenMeteoWeatherClient.loadSavedLocation(context)
+    }
+    val locationTriple by OpenMeteoWeatherClient.locationFlow.collectAsState()
+    val selectedPresetKey = locationTriple.first
+    val lat = locationTriple.second
+    val lon = locationTriple.third
 
     val activePreset = remember(selectedPresetKey) {
         SolarCalculator.BD_PRESETS.firstOrNull { it.key == selectedPresetKey }
@@ -134,12 +137,9 @@ fun HomeWeatherSolarSection(
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
             readLastKnownBestLocation(context)?.let { loc ->
-                selectedPresetKey = "gps"
-                lat = loc.latitude
-                lon = loc.longitude
-                OpenMeteoWeatherClient.saveSelectedLocation(context, "gps", lat, lon)
-                val gpsLabel = String.format(Locale.US, "GPS (%.2f, %.2f)", lat, lon)
-                triggerFetch(gpsLabel, lat, lon)
+                OpenMeteoWeatherClient.saveSelectedLocation(context, "gps", loc.latitude, loc.longitude)
+                val gpsLabel = String.format(Locale.US, "GPS (%.2f, %.2f)", loc.latitude, loc.longitude)
+                triggerFetch(gpsLabel, loc.latitude, loc.longitude)
             }
         }
     }
@@ -149,12 +149,9 @@ fun HomeWeatherSolarSection(
         val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (hasFine || hasCoarse) {
             readLastKnownBestLocation(context)?.let { loc ->
-                selectedPresetKey = "gps"
-                lat = loc.latitude
-                lon = loc.longitude
-                OpenMeteoWeatherClient.saveSelectedLocation(context, "gps", lat, lon)
-                val gpsLabel = String.format(Locale.US, "GPS (%.2f, %.2f)", lat, lon)
-                triggerFetch(gpsLabel, lat, lon)
+                OpenMeteoWeatherClient.saveSelectedLocation(context, "gps", loc.latitude, loc.longitude)
+                val gpsLabel = String.format(Locale.US, "GPS (%.2f, %.2f)", loc.latitude, loc.longitude)
+                triggerFetch(gpsLabel, loc.latitude, loc.longitude)
             }
         } else {
             locationPermissionLauncher.launch(
@@ -163,12 +160,18 @@ fun HomeWeatherSolarSection(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(selectedPresetKey, lat, lon) {
         val cached = weather
-        val stale = cached == null || (System.currentTimeMillis() - cached.fetchedAtMillis) > 20 * 60_000L
+        val coordsChanged = cached == null ||
+            kotlin.math.abs(cached.latitude - lat) > 0.02 ||
+            kotlin.math.abs(cached.longitude - lon) > 0.02
+        val stale = coordsChanged || (System.currentTimeMillis() - (cached?.fetchedAtMillis ?: 0L)) > 20 * 60_000L
         if (stale) {
             triggerFetch(locationDisplayName, lat, lon)
         }
+    }
+
+    LaunchedEffect(Unit) {
         while (true) {
             delay(60_000L)
             nowMillis = System.currentTimeMillis()
@@ -334,9 +337,6 @@ fun HomeWeatherSolarSection(
             solarTimes = solarTimes,
             isRefreshing = isRefreshing,
             onSelectPreset = { preset ->
-                selectedPresetKey = preset.key
-                lat = preset.lat
-                lon = preset.lon
                 OpenMeteoWeatherClient.saveSelectedLocation(context, preset.key, preset.lat, preset.lon)
                 val nextLabel = if (strings.isBangla) preset.nameBn else preset.nameEn
                 triggerFetch(nextLabel, preset.lat, preset.lon)

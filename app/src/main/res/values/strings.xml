@@ -14,4 +14,5 @@
     <string name="splash_powered_caption">Faizoworld Powered by ZenthioniX</string>
     <string name="firebase_config_missing_title">Firebase Config Missing</string>
     <string name="firebase_config_missing_body">This APK was built without app/google-services.json. Add google-services.json to your GitHub app folder (or GOOGLE_SERVICES_JSON secret) and rebuild to enable Google Sign-In, chat, and calls.</string>
+    <string name="widget_description">Next Prayer/Iftar countdown &amp; unread chat badge</string>
 </resources>

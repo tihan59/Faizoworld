@@ -56,6 +56,7 @@ import com.example.ui.theme.rememberAppStrings
 @Composable
 fun MiniGamesPickerDialog(
     onDismiss: () -> Unit,
+    onStartLudo: () -> Unit,
     onStartTicTacToe: () -> Unit,
     onStartConnectFour: () -> Unit,
     onStartRps: () -> Unit,
@@ -79,6 +80,17 @@ fun MiniGamesPickerDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                GamePickerOptionRow(
+                    icon = Icons.Rounded.Casino,
+                    accent = Color(0xFFF59E0B),
+                    title = strings.ludoTitle,
+                    subtitle = strings.ludoSubtitle,
+                    testTag = "pick_game_ludo",
+                    onClick = {
+                        onDismiss()
+                        onStartLudo()
+                    },
+                )
                 GamePickerOptionRow(
                     icon = Icons.Rounded.GridOn,
                     accent = Color(0xFF2563EB),

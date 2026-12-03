@@ -229,7 +229,8 @@ fun SoftElevatedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
-    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+    val border = remember(borderColor) { BorderStroke(1.dp, borderColor) }
 
     if (onClick != null) {
         Surface(
@@ -238,7 +239,7 @@ fun SoftElevatedCard(
             shape = shape,
             color = containerColor,
             tonalElevation = 1.dp,
-            shadowElevation = 1.dp,
+            shadowElevation = 0.dp,
             border = border,
         ) {
             Column(content = content)
@@ -249,7 +250,7 @@ fun SoftElevatedCard(
             shape = shape,
             color = containerColor,
             tonalElevation = 1.dp,
-            shadowElevation = 1.dp,
+            shadowElevation = 0.dp,
             border = border,
         ) {
             Column(content = content)
@@ -289,21 +290,30 @@ private val dayMonthFormatter = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM", Locale.getDefault())
 }
 
+private val calendarPairThreadLocal = object : ThreadLocal<Pair<Calendar, Calendar>>() {
+    override fun initialValue(): Pair<Calendar, Calendar> =
+        Calendar.getInstance() to Calendar.getInstance()
+}
+
 fun formatRelativeTime(timestamp: Timestamp?, isBangla: Boolean = false): String {
     if (timestamp == null) return ""
-    val date = timestamp.toDate()
+    val msgMillis = timestamp.seconds * 1000L + timestamp.nanoseconds / 1_000_000L
     val nowMillis = System.currentTimeMillis()
-    val diffMillis = (nowMillis - date.time).coerceAtLeast(0L)
+    val diffMillis = (nowMillis - msgMillis).coerceAtLeast(0L)
     val minutes = diffMillis / 60_000L
 
     return when {
         minutes < 1 -> if (isBangla) "এখন" else "Now"
         minutes < 60 -> if (isBangla) "${minutes}মি" else "${minutes}m"
         else -> {
-            val calDate = Calendar.getInstance().apply { time = date }
-            val calNow = Calendar.getInstance().apply { timeInMillis = nowMillis }
+            val pair = calendarPairThreadLocal.get() ?: (Calendar.getInstance() to Calendar.getInstance())
+            val calDate = pair.first
+            val calNow = pair.second
+            calDate.timeInMillis = msgMillis
+            calNow.timeInMillis = nowMillis
             val sameDay = calDate.get(Calendar.YEAR) == calNow.get(Calendar.YEAR) &&
                 calDate.get(Calendar.DAY_OF_YEAR) == calNow.get(Calendar.DAY_OF_YEAR)
+            val date = Date(msgMillis)
             if (sameDay) {
                 timeOnlyFormatter.get()?.format(date).orEmpty()
             } else {
