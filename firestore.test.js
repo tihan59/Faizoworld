@@ -2042,6 +2042,99 @@ test("Live Event Countdown message card creation, validation bounds, and immutab
   );
 });
 
+test("Classic Ludo mini-game: create, member state updates, terminal DONE lock, and outsider denial", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const convId = "conv_ludo_rules_test";
+  const convRef = aliceDb.collection("conversations").doc(convId);
+  const t0 = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    convRef.set({
+      type: "direct",
+      title: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      memberColorIndices: { [ALICE_UID]: 1, [BOB_UID]: 2 },
+      lastMessageText: "New chat",
+      lastMessageType: "text",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: t0,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      createdBy: ALICE_UID,
+      createdAt: t0,
+      updatedAt: t0,
+    })
+  );
+
+  const ludoRef = convRef.collection("messages").doc("ludo_1");
+  await assertSucceeds(
+    ludoRef.set({
+      conversationId: convId,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "🎲 Classic Ludo",
+      messageType: "game",
+      gameKind: "ludo",
+      gameBoard: '{"v":1,"mode":"1v1","phase":"playing","turn":"red"}',
+      gameXUid: ALICE_UID,
+      gameOUid: BOB_UID,
+      gameTurn: "red",
+      gameWinner: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      reactions: {},
+      createdAt: t0,
+    })
+  );
+
+  // Member Bob updates state turn to yellow
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("ludo_1").update({
+      gameBoard: '{"v":1,"mode":"1v1","phase":"playing","turn":"yellow"}',
+      gameTurn: "yellow",
+      gameWinner: "",
+    })
+  );
+
+  // Outsider Charlie denied
+  await assertFails(
+    charlieDb.collection("conversations").doc(convId).collection("messages").doc("ludo_1").update({
+      gameBoard: '{"v":1,"mode":"1v1","phase":"playing","turn":"red"}',
+      gameTurn: "red",
+      gameWinner: "",
+    })
+  );
+
+  // Disallowed field tamper rejected
+  await assertFails(
+    ludoRef.update({
+      text: "Hacked Ludo",
+      gameBoard: '{"v":1,"mode":"1v1","phase":"playing","turn":"red"}',
+      gameTurn: "red",
+      gameWinner: "",
+    })
+  );
+
+  // Finish match sets gameTurn to DONE
+  await assertSucceeds(
+    ludoRef.update({
+      gameBoard: '{"v":1,"mode":"1v1","phase":"finished","turn":"red"}',
+      gameTurn: "DONE",
+      gameWinner: ALICE_UID,
+    })
+  );
+
+  // Post-DONE updates rejected
+  await assertFails(
+    ludoRef.update({
+      gameBoard: '{"v":1,"mode":"1v1","phase":"playing","turn":"red"}',
+      gameTurn: "red",
+      gameWinner: "",
+    })
+  );
+});
+
 
 
 

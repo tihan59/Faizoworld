@@ -399,12 +399,12 @@
         },
         "gameKind": {
           "type": "string",
-          "enum": ["ttt", "connect4", "rps", "quiz"],
+          "enum": ["ttt", "connect4", "rps", "quiz", "ludo"],
           "description": "Optional mini-game subtype when messageType is game (defaults to ttt)."
         },
         "gameBoard": {
           "type": "string",
-          "description": "Optional 9-char (Tic-Tac-Toe) or 42-char (Connect Four) board string ('X', 'O', '_')."
+          "description": "Optional 9-char (Tic-Tac-Toe), 42-char (Connect Four), or serialized JSON state string (Classic Ludo)."
         },
         "gameXUid": {
           "type": "string",
@@ -416,13 +416,12 @@
         },
         "gameTurn": {
           "type": "string",
-          "enum": ["X", "O", "DONE"],
-          "description": "Optional active turn indicator for Tic-Tac-Toe or Connect Four."
+          "enum": ["X", "O", "red", "green", "yellow", "blue", "DONE"],
+          "description": "Optional active turn indicator for Tic-Tac-Toe, Connect Four, or Classic Ludo."
         },
         "gameWinner": {
           "type": "string",
-          "enum": ["", "X", "O", "DRAW"],
-          "description": "Optional winner outcome for Tic-Tac-Toe or Connect Four."
+          "description": "Optional winner outcome ('', 'X', 'O', 'DRAW', or winner UID for Ludo)."
         },
         "gamePicks": {
           "type": "object",

@@ -2248,7 +2248,7 @@ class FaizoRepository(
                         msgRef,
                         mapOf(
                             "gameBoard" to nextState.toJson(),
-                            "gameTurn" to nextState.turnColor.key,
+                            "gameTurn" to if (nextState.phase == com.example.ui.components.LudoPhase.FINISHED) "DONE" else nextState.turnColor.key,
                             "gameWinner" to winnerUid,
                         ),
                     )

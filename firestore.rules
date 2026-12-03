@@ -167,12 +167,21 @@ service cloud.firestore {
              (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() >= 2 && data.pollOptions.size() <= 6 && data.pollOptions[0] is string && data.pollOptions[0].size() >= 1 && data.pollOptions[0].size() <= 80 && data.pollOptions[1] is string && data.pollOptions[1].size() >= 1 && data.pollOptions[1].size() <= 80)) &&
              (msgType != 'poll' || ('pollOptions' in data)) &&
              (!('pollVotes' in data) || (data.pollVotes is map && data.pollVotes.size() <= 25)) &&
-             (!('gameKind' in data) || (data.gameKind is string && data.gameKind in ['ttt', 'connect4', 'rps', 'quiz'])) &&
-             (!('gameBoard' in data) || (data.gameBoard is string && (data.gameBoard.matches('^[XO_]{9}$') || data.gameBoard.matches('^[XO_]{42}$')))) &&
+             (!('gameKind' in data) || (data.gameKind is string && data.gameKind in ['ttt', 'connect4', 'rps', 'quiz', 'ludo'])) &&
+             (!('gameBoard' in data) || (
+               (gameKind == 'ludo' && data.gameBoard is string && data.gameBoard.size() >= 10 && data.gameBoard.size() <= 4000) ||
+               (gameKind != 'ludo' && data.gameBoard is string && (data.gameBoard.matches('^[XO_]{9}$') || data.gameBoard.matches('^[XO_]{42}$')))
+             )) &&
              (!('gameXUid' in data) || (data.gameXUid is string && data.gameXUid.size() >= 1 && data.gameXUid.size() <= 128)) &&
              (!('gameOUid' in data) || (data.gameOUid is string && data.gameOUid.size() <= 128)) &&
-             (!('gameTurn' in data) || (data.gameTurn is string && data.gameTurn in ['X', 'O', 'DONE'])) &&
-             (!('gameWinner' in data) || (data.gameWinner is string && data.gameWinner in ['', 'X', 'O', 'DRAW'])) &&
+             (!('gameTurn' in data) || (
+               (gameKind == 'ludo' && data.gameTurn is string && data.gameTurn in ['red', 'green', 'yellow', 'blue', 'DONE']) ||
+               (gameKind != 'ludo' && data.gameTurn is string && data.gameTurn in ['X', 'O', 'DONE'])
+             )) &&
+             (!('gameWinner' in data) || (
+               (gameKind == 'ludo' && data.gameWinner is string && data.gameWinner.size() <= 128) ||
+               (gameKind != 'ludo' && data.gameWinner is string && data.gameWinner in ['', 'X', 'O', 'DRAW'])
+             )) &&
              (!('gamePicks' in data) || (data.gamePicks is map && data.gamePicks.size() <= 25)) &&
              (!('gameQuizAnswer' in data) || (data.gameQuizAnswer is int && data.gameQuizAnswer >= 0 && data.gameQuizAnswer <= 3)) &&
              (msgType != 'game' || (
@@ -185,7 +194,10 @@ service cloud.firestore {
                (gameKind == 'rps') ||
                (gameKind == 'quiz' &&
                 ('pollOptions' in data) && data.pollOptions.size() == 4 &&
-                ('gameQuizAnswer' in data))
+                ('gameQuizAnswer' in data)) ||
+               (gameKind == 'ludo' &&
+                ('gameBoard' in data) && data.gameBoard.size() >= 10 && data.gameBoard.size() <= 4000 &&
+                ('gameXUid' in data) && ('gameOUid' in data) && ('gameTurn' in data))
              )) &&
              (!('countdownTargetMillis' in data) || (data.countdownTargetMillis is int && data.countdownTargetMillis >= 946684800000 && data.countdownTargetMillis <= 4102444800000)) &&
              (!('countdownEmoji' in data) || (data.countdownEmoji is string && data.countdownEmoji.size() >= 1 && data.countdownEmoji.size() <= 16)) &&
@@ -596,7 +608,13 @@ service cloud.firestore {
                            (incoming().get('gameKind', 'ttt') == 'rps' &&
                             (!('gamePicks' in incoming()) || incoming().gamePicks.size() == 0)) ||
                            (incoming().get('gameKind', 'ttt') == 'quiz' &&
-                            (!('gamePicks' in incoming()) || incoming().gamePicks.size() == 0))
+                            (!('gamePicks' in incoming()) || incoming().gamePicks.size() == 0)) ||
+                           (incoming().get('gameKind', 'ttt') == 'ludo' &&
+                            incoming().gameBoard is string &&
+                            incoming().gameBoard.size() >= 10 && incoming().gameBoard.size() <= 4000 &&
+                            incoming().gameXUid == request.auth.uid &&
+                            incoming().gameTurn == 'red' &&
+                            (!('gameWinner' in incoming()) || incoming().gameWinner == ''))
                          )) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
@@ -678,7 +696,16 @@ service cloud.firestore {
               incoming().gamePicks.diff(existing().get('gamePicks', {})).affectedKeys().hasOnly([request.auth.uid]) &&
               !(request.auth.uid in existing().get('gamePicks', {})) &&
               (request.auth.uid in incoming().gamePicks) &&
-              incoming().gamePicks[request.auth.uid] in ['0', '1', '2', '3'])
+              incoming().gamePicks[request.auth.uid] in ['0', '1', '2', '3']) ||
+             (gameKind == 'ludo' &&
+              affected.hasOnly(['gameBoard', 'gameTurn', 'gameWinner']) &&
+              existing().gameTurn != 'DONE' &&
+              incoming().gameBoard is string &&
+              incoming().gameBoard.size() >= 10 && incoming().gameBoard.size() <= 4000 &&
+              incoming().gameTurn is string &&
+              incoming().gameTurn in ['red', 'green', 'yellow', 'blue', 'DONE'] &&
+              incoming().gameWinner is string &&
+              incoming().gameWinner.size() <= 128)
            ))
         );
       }
