@@ -81,11 +81,20 @@ class WebRtcMeshCallClient(
 
     private fun runOnWorker(block: () -> Unit) {
         if (isDisposed || executor.isShutdown) return
-        runCatching {
+        try {
             executor.execute {
                 if (isDisposed) return@execute
-                block()
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    Log.e(MESH_TAG, "Uncaught mesh WebRTC worker error", t)
+                    if (!isDisposed && _callError.value == null) {
+                        _callError.value = "Group voice engine encountered an error."
+                    }
+                }
             }
+        } catch (t: Throwable) {
+            Log.w(MESH_TAG, "Failed to schedule mesh WebRTC task", t)
         }
     }
 
@@ -97,51 +106,68 @@ class WebRtcMeshCallClient(
             return existingFactory to existingTrack
         }
         return try {
-            ensureFactoryInitialized(appContext)
+            if (!WebRtcEngineGlobals.ensureInitialized(appContext)) {
+                _callError.value = "Group voice engine could not initialize."
+                return null
+            }
             val audioAttributes = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             val useHwAec = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
             val useHwNs = runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
-            val adm = JavaAudioDeviceModule.builder(appContext)
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                .setAudioAttributes(audioAttributes)
-                .setUseHardwareAcousticEchoCanceler(useHwAec)
-                .setUseHardwareNoiseSuppressor(useHwNs)
-                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
-                    override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
-                        Log.w(MESH_TAG, "Mesh AudioRecord init error: $errorMessage")
-                    }
+            val recordCallbacks = object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                    Log.w(MESH_TAG, "Mesh AudioRecord init error: $errorMessage")
+                }
 
-                    override fun onWebRtcAudioRecordStartError(
-                        errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
-                        errorMessage: String?,
-                    ) {
-                        Log.w(MESH_TAG, "Mesh AudioRecord start error [$errorCode]: $errorMessage")
-                    }
+                override fun onWebRtcAudioRecordStartError(
+                    errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                    errorMessage: String?,
+                ) {
+                    Log.w(MESH_TAG, "Mesh AudioRecord start error [$errorCode]: $errorMessage")
+                }
 
-                    override fun onWebRtcAudioRecordError(errorMessage: String?) {
-                        Log.w(MESH_TAG, "Mesh AudioRecord runtime error: $errorMessage")
-                    }
-                })
-                .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
-                    override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
-                        Log.w(MESH_TAG, "Mesh AudioTrack init error: $errorMessage")
-                    }
+                override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                    Log.w(MESH_TAG, "Mesh AudioRecord runtime error: $errorMessage")
+                }
+            }
+            val trackCallbacks = object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                    Log.w(MESH_TAG, "Mesh AudioTrack init error: $errorMessage")
+                }
 
-                    override fun onWebRtcAudioTrackStartError(
-                        errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
-                        errorMessage: String?,
-                    ) {
-                        Log.w(MESH_TAG, "Mesh AudioTrack start error [$errorCode]: $errorMessage")
-                    }
+                override fun onWebRtcAudioTrackStartError(
+                    errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                    errorMessage: String?,
+                ) {
+                    Log.w(MESH_TAG, "Mesh AudioTrack start error [$errorCode]: $errorMessage")
+                }
 
-                    override fun onWebRtcAudioTrackError(errorMessage: String?) {
-                        Log.w(MESH_TAG, "Mesh AudioTrack runtime error: $errorMessage")
-                    }
-                })
-                .createAudioDeviceModule()
+                override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                    Log.w(MESH_TAG, "Mesh AudioTrack runtime error: $errorMessage")
+                }
+            }
+            val adm = try {
+                JavaAudioDeviceModule.builder(appContext)
+                    .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                    .setAudioAttributes(audioAttributes)
+                    .setUseHardwareAcousticEchoCanceler(useHwAec)
+                    .setUseHardwareNoiseSuppressor(useHwNs)
+                    .setAudioRecordErrorCallback(recordCallbacks)
+                    .setAudioTrackErrorCallback(trackCallbacks)
+                    .createAudioDeviceModule()
+            } catch (t: Throwable) {
+                Log.w(MESH_TAG, "Mesh primary AudioDeviceModule init failed, using fallback", t)
+                JavaAudioDeviceModule.builder(appContext)
+                    .setAudioSource(MediaRecorder.AudioSource.MIC)
+                    .setAudioAttributes(audioAttributes)
+                    .setUseHardwareAcousticEchoCanceler(false)
+                    .setUseHardwareNoiseSuppressor(false)
+                    .setAudioRecordErrorCallback(recordCallbacks)
+                    .setAudioTrackErrorCallback(trackCallbacks)
+                    .createAudioDeviceModule()
+            }
             adm.setMicrophoneMute(isLocallyMuted)
             audioDeviceModule = adm
 
@@ -165,8 +191,8 @@ class WebRtcMeshCallClient(
             audioSource = src
             localAudioTrack = track
             pcf to track
-        } catch (e: Exception) {
-            Log.e(MESH_TAG, "Failed to initialize mesh audio engine", e)
+        } catch (t: Throwable) {
+            Log.e(MESH_TAG, "Failed to initialize mesh audio engine", t)
             _callError.value = "Group voice engine could not initialize."
             null
         }
@@ -316,6 +342,10 @@ class WebRtcMeshCallClient(
         val rtcConfig = PeerConnection.RTCConfiguration(buildIceServers()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+            iceCandidatePoolSize = 2
         }
 
         val pc = pcf.createPeerConnection(
@@ -325,9 +355,11 @@ class WebRtcMeshCallClient(
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                     if (isDisposed) return
-                    if (newState != null) {
-                        peerStates[remoteUid] = newState
-                        recomputeCombinedState()
+                    runCatching {
+                        if (newState != null) {
+                            peerStates[remoteUid] = newState
+                            recomputeCombinedState()
+                        }
                     }
                 }
 
@@ -335,25 +367,31 @@ class WebRtcMeshCallClient(
                 override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) = Unit
                 override fun onIceCandidate(candidate: IceCandidate?) {
                     if (candidate != null && !isDisposed) {
-                        onSendIceCandidate(remoteUid, candidate)
+                        runCatching { onSendIceCandidate(remoteUid, candidate) }
                     }
                 }
 
                 override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
                 override fun onAddStream(stream: MediaStream?) {
                     if (isDisposed) return
-                    stream?.audioTracks?.firstOrNull()?.let { enableRemoteAudioTrack(it) }
+                    runCatching {
+                        stream?.audioTracks?.firstOrNull()?.let { enableRemoteAudioTrack(it) }
+                    }
                 }
                 override fun onRemoveStream(stream: MediaStream?) = Unit
                 override fun onDataChannel(dataChannel: DataChannel?) = Unit
                 override fun onRenegotiationNeeded() = Unit
                 override fun onTrack(transceiver: RtpTransceiver?) {
                     if (isDisposed) return
-                    enableRemoteAudioTrack(transceiver?.receiver?.track())
+                    runCatching {
+                        enableRemoteAudioTrack(transceiver?.receiver?.track())
+                    }
                 }
                 override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                     if (isDisposed) return
-                    enableRemoteAudioTrack(receiver?.track())
+                    runCatching {
+                        enableRemoteAudioTrack(receiver?.track())
+                    }
                 }
             },
         ) ?: return null
@@ -473,22 +511,6 @@ class WebRtcMeshCallClient(
     }
 
     companion object {
-        @Volatile
-        private var factoryGlobalsInitialized = false
-
-        private fun ensureFactoryInitialized(appContext: Context) {
-            if (factoryGlobalsInitialized) return
-            synchronized(this) {
-                if (factoryGlobalsInitialized) return
-                PeerConnectionFactory.initialize(
-                    PeerConnectionFactory.InitializationOptions.builder(appContext)
-                        .setEnableInternalTracer(false)
-                        .createInitializationOptions()
-                )
-                factoryGlobalsInitialized = true
-            }
-        }
-
         /**
          * Deterministic glare avoidance: lexicographically smaller UID initiates offer.
          */

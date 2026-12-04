@@ -107,6 +107,12 @@ fun ProfileScreen(
     appLanguage: AppLanguage = AppLanguage.ENGLISH,
     notificationsEnabled: Boolean = true,
     messageChannelAudible: Boolean = true,
+    messageChannelHeadsUpEnabled: Boolean = true,
+    batteryOptimizationIgnored: Boolean = true,
+    instantBackgroundAlertsEnabled: Boolean = true,
+    hasAutoStartSettings: Boolean = false,
+    autoStartSetupCompleted: Boolean = false,
+    oemBrandLabel: String = "",
     fullScreenIntentAllowed: Boolean = true,
     appLockEnabled: Boolean = false,
     screenshotProtectionEnabled: Boolean = false,
@@ -122,6 +128,9 @@ fun ProfileScreen(
     onRequestNotificationPermission: () -> Unit = {},
     onTestNotificationSound: () -> Unit = {},
     onRequestFullScreenIntentPermission: () -> Unit = {},
+    onOpenBatteryOptimizationSettings: () -> Unit = {},
+    onOpenAutoStartSettings: () -> Unit = {},
+    onToggleInstantBackgroundAlerts: (Boolean) -> Unit = {},
     onToggleAppLock: (Boolean) -> Unit = {},
     onToggleScreenshotProtection: (Boolean) -> Unit = {},
     onToggleShakeToHide: (Boolean) -> Unit = {},
@@ -564,6 +573,13 @@ fun ProfileScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )
+                            } else if (!messageChannelHeadsUpEnabled) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = strings.notificationHeadsUpDisabledWarning,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(
@@ -589,6 +605,111 @@ fun ProfileScreen(
                                         .testTag("open_notification_settings_button"),
                                 ) {
                                     Text(strings.openNotificationSettingsBtn, maxLines = 1)
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider()
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = strings.instantBgAlertsTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = strings.instantBgAlertsDesc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = instantBackgroundAlertsEnabled,
+                                    onCheckedChange = onToggleInstantBackgroundAlerts,
+                                    modifier = Modifier.testTag("instant_bg_alerts_switch"),
+                                )
+                            }
+                        }
+
+                        if (!batteryOptimizationIgnored) {
+                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider()
+                            Spacer(Modifier.height(12.dp))
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = strings.batteryOptimizationTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = strings.batteryOptimizationRestrictedDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = onOpenBatteryOptimizationSettings,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("battery_optimization_settings_button"),
+                                ) {
+                                    Text(strings.allowUnrestrictedBatteryBtn)
+                                }
+                            }
+                        }
+
+                        if (hasAutoStartSettings) {
+                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider()
+                            Spacer(Modifier.height(12.dp))
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = if (oemBrandLabel.isNotBlank()) {
+                                        "${strings.autoStartTitle} ($oemBrandLabel)"
+                                    } else {
+                                        strings.autoStartTitle
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = if (autoStartSetupCompleted) {
+                                        strings.autoStartConfirmedDesc
+                                    } else {
+                                        strings.autoStartPendingDesc
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (autoStartSetupCompleted) {
+                                        SuccessEmerald
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = onOpenAutoStartSettings,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("autostart_settings_button"),
+                                ) {
+                                    Text(
+                                        if (autoStartSetupCompleted) {
+                                            strings.recheckAutoStartBtn
+                                        } else {
+                                            strings.openAutoStartBtn
+                                        },
+                                    )
                                 }
                             }
                         }

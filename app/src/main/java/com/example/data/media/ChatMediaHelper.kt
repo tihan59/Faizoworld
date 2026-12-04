@@ -1,6 +1,8 @@
 package com.example.data.media
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -31,6 +33,7 @@ import android.webkit.MimeTypeMap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.scale
 import com.example.R
@@ -686,6 +689,7 @@ class VoiceCallAudioController(private val context: Context) {
     private var ringtonePlayer: MediaPlayer? = null
     private var ringbackJob: Job? = null
     private var ringbackToneGenerator: ToneGenerator? = null
+    private val toneLock = Any()
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var previousMode: Int = AudioManager.MODE_NORMAL
@@ -726,6 +730,17 @@ class VoiceCallAudioController(private val context: Context) {
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { /* keep call route managed cleanly */ }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
     fun startAudioSession(speakerOn: Boolean) {
         stopRingtone()
         audioManager?.let { am ->
@@ -736,20 +751,25 @@ class VoiceCallAudioController(private val context: Context) {
                 previousSpeaker = am.isSpeakerphoneOn
                 activeSession = true
                 hasUserChangedRoute = false
+                runCatching { am.isMicrophoneMute = false }
             }
             requestCallAudioFocus(am)
-            runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+            }
             registerDeviceListeners(am)
             refreshAvailableRoutes()
             if (isNewSession || !hasUserChangedRoute) {
                 val routes = _availableAudioRoutes.value
                 val initialRoute = when {
-                    AudioRouteOption.BLUETOOTH in routes -> AudioRouteOption.BLUETOOTH
+                    AudioRouteOption.BLUETOOTH in routes && hasBluetoothConnectPermission() -> AudioRouteOption.BLUETOOTH
                     AudioRouteOption.WIRED_HEADSET in routes -> AudioRouteOption.WIRED_HEADSET
                     speakerOn -> AudioRouteOption.SPEAKER
                     else -> AudioRouteOption.EARPIECE
                 }
-                applyAudioRoute(am, initialRoute)
+                if (isNewSession || _activeAudioRoute.value != initialRoute) {
+                    applyAudioRoute(am, initialRoute)
+                }
             }
         }
     }
@@ -860,27 +880,35 @@ class VoiceCallAudioController(private val context: Context) {
             when (route) {
                 AudioRouteOption.BLUETOOTH -> {
                     am.isSpeakerphoneOn = false
-                    am.startBluetoothSco()
-                    am.isBluetoothScoOn = true
+                    if (hasBluetoothConnectPermission()) {
+                        am.startBluetoothSco()
+                        am.isBluetoothScoOn = true
+                    }
                 }
                 AudioRouteOption.WIRED_HEADSET -> {
                     am.isBluetoothScoOn = false
-                    am.stopBluetoothSco()
+                    if (hasBluetoothConnectPermission()) {
+                        am.stopBluetoothSco()
+                    }
                     am.isSpeakerphoneOn = false
                 }
                 AudioRouteOption.SPEAKER -> {
                     am.isBluetoothScoOn = false
-                    am.stopBluetoothSco()
+                    if (hasBluetoothConnectPermission()) {
+                        am.stopBluetoothSco()
+                    }
                     am.isSpeakerphoneOn = true
                 }
                 AudioRouteOption.EARPIECE -> {
                     am.isBluetoothScoOn = false
-                    am.stopBluetoothSco()
+                    if (hasBluetoothConnectPermission()) {
+                        am.stopBluetoothSco()
+                    }
                     am.isSpeakerphoneOn = false
                 }
             }
-        } catch (e: Exception) {
-            Log.w(MEDIA_TAG, "Failed to switch audio route to $route", e)
+        } catch (t: Throwable) {
+            Log.w(MEDIA_TAG, "Failed to switch audio route to $route", t)
         }
     }
 
@@ -893,17 +921,21 @@ class VoiceCallAudioController(private val context: Context) {
         ringbackJob = audioScope.launch {
             val gen = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55) }.getOrNull()
                 ?: return@launch
-            ringbackToneGenerator = gen
+            synchronized(toneLock) {
+                ringbackToneGenerator = gen
+            }
             try {
                 while (isActive) {
                     runCatching { gen.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1400) }
                     delay(3500L)
                 }
             } finally {
-                runCatching { gen.stopTone() }
-                runCatching { gen.release() }
-                if (ringbackToneGenerator === gen) {
-                    ringbackToneGenerator = null
+                synchronized(toneLock) {
+                    runCatching { gen.stopTone() }
+                    runCatching { gen.release() }
+                    if (ringbackToneGenerator === gen) {
+                        ringbackToneGenerator = null
+                    }
                 }
             }
         }
@@ -912,9 +944,11 @@ class VoiceCallAudioController(private val context: Context) {
     fun stopRingbackTone() {
         ringbackJob?.cancel()
         ringbackJob = null
-        runCatching { ringbackToneGenerator?.stopTone() }
-        runCatching { ringbackToneGenerator?.release() }
-        ringbackToneGenerator = null
+        synchronized(toneLock) {
+            runCatching { ringbackToneGenerator?.stopTone() }
+            runCatching { ringbackToneGenerator?.release() }
+            ringbackToneGenerator = null
+        }
     }
 
     fun startIncomingRingtone() {
@@ -1037,7 +1071,10 @@ class VoiceCallAudioController(private val context: Context) {
         refreshAvailableRoutes()
         val after = _availableAudioRoutes.value
         if (!activeSession) return
-        if (AudioRouteOption.BLUETOOTH in after && AudioRouteOption.BLUETOOTH !in before) {
+        if (AudioRouteOption.BLUETOOTH in after &&
+            AudioRouteOption.BLUETOOTH !in before &&
+            hasBluetoothConnectPermission()
+        ) {
             selectAudioRoute(AudioRouteOption.BLUETOOTH)
         } else if (AudioRouteOption.WIRED_HEADSET in after && AudioRouteOption.WIRED_HEADSET !in before) {
             selectAudioRoute(AudioRouteOption.WIRED_HEADSET)

@@ -43,9 +43,13 @@ class FaizoMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        FaizoNotificationHelper.ensureChannels(applicationContext)
+
         val data = message.data
         val type = data["type"].orEmpty()
-        val convId = data["conversationId"] ?: message.notification?.clickAction ?: ""
+        val convId = data["conversationId"]
+            ?.takeIf { it.isNotBlank() }
+            ?: ""
         if (type == "call_ended") {
             val callId = data["callId"] ?: convId
             IncomingRingtoneCoordinator.stopActiveRingtone()
@@ -70,6 +74,7 @@ class FaizoMessagingService : FirebaseMessagingService() {
         if (type == "incoming_call") {
             val callId = data["callId"] ?: convId
             val isVideo = data["callType"] == "video"
+            if (FaizoNotificationHelper.shouldSkipForegroundNotification(convId)) return
             FaizoNotificationHelper.showIncomingCallNotification(
                 context = applicationContext,
                 conversationId = convId,
@@ -79,13 +84,27 @@ class FaizoMessagingService : FirebaseMessagingService() {
                 isBangla = isBangla,
             )
         } else {
+            if (FaizoNotificationHelper.shouldSkipForegroundNotification(convId)) return
+            val timestampMillis = data["timestampMillis"]?.toLongOrNull()
+                ?: message.sentTime.takeIf { it > 0L }
+                ?: 0L
+            val silentMode = FaizoNotificationHelper.quietFocusActive || FaizoNotificationHelper.inActiveCall
             FaizoNotificationHelper.showMessageNotification(
                 context = applicationContext,
                 conversationId = convId,
                 title = title,
                 previewText = body,
                 isBangla = isBangla,
+                inAppForeground = silentMode,
+                messageTimestampMillis = timestampMillis,
+                dedupKey = timestampMillis.takeIf { it > 0L }?.let { "msg_${convId}_$it" },
             )
+            if (FaizoNotificationHelper.isAppInForeground &&
+                !silentMode &&
+                !FaizoNotificationHelper.isMessageChannelAudible(applicationContext)
+            ) {
+                FaizoNotificationHelper.playIncomingMessageTone(applicationContext)
+            }
         }
     }
 }

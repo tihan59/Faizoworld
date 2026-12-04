@@ -1796,14 +1796,22 @@ class ChatDetailViewModel(
                 return@launch
             }
 
+            val latestCall = activeCallState.value?.takeIf { it.id == call.id } ?: call
             val alreadyInitialized = activeSessionCallId == call.id && webRtcRole == "callee"
             if (!alreadyInitialized) {
                 val client = initWebRtcClient(context, call.id, role = "callee")
                 observeRemoteIceCandidates(call.id)
-                val existingOffer = call.offerSdp
+                val existingOffer = latestCall.offerSdp
                 if (!existingOffer.isNullOrBlank()) {
                     lastConsumedOfferSdp = existingOffer
-                    startCalleeAnswerFlow(client, call, existingOffer)
+                    startCalleeAnswerFlow(client, latestCall, existingOffer)
+                }
+            } else {
+                val client = webRtcClient
+                val existingOffer = latestCall.offerSdp
+                if (client != null && !existingOffer.isNullOrBlank() && lastConsumedOfferSdp != existingOffer) {
+                    lastConsumedOfferSdp = existingOffer
+                    startCalleeAnswerFlow(client, latestCall, existingOffer)
                 }
             }
             repository.updateCallStatus(
@@ -1864,7 +1872,7 @@ class ChatDetailViewModel(
         callId: String,
         role: String,
     ): WebRtcVoiceCallClient {
-        cleanupWebRtc()
+        cleanupWebRtc(stopForegroundService = false)
         val client = WebRtcVoiceCallClient(context.applicationContext)
         webRtcClient = client
         activeSessionCallId = callId
@@ -1923,7 +1931,7 @@ class ChatDetailViewModel(
         callId: String,
         memberUids: List<String>,
     ): WebRtcMeshCallClient {
-        cleanupWebRtc()
+        cleanupWebRtc(stopForegroundService = false)
         val client = WebRtcMeshCallClient(
             context = context.applicationContext,
             localUid = currentUserId,
@@ -2028,7 +2036,7 @@ class ChatDetailViewModel(
         }
     }
 
-    private fun cleanupWebRtc() {
+    private fun cleanupWebRtc(stopForegroundService: Boolean = true) {
         iceCandidatesJob?.cancel()
         iceCandidatesJob = null
         meshSignalsJob?.cancel()
@@ -2065,7 +2073,9 @@ class ChatDetailViewModel(
         lastConsumedOfferSdp = null
         iceRestartAttemptCount = 0
         _callIceState.value = null
-        appContext?.let { FaizoCallForegroundService.stop(it) }
+        if (stopForegroundService) {
+            appContext?.let { FaizoCallForegroundService.stop(it) }
+        }
     }
 
     fun declineVoiceCall(

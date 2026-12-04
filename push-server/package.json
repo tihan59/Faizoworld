@@ -1,0 +1,13 @@
+{
+  "name": "faizoworld-free-push-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Free Spark-plan compatible Firebase Admin push worker for FaizoWorld (no Blaze card required).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.6.0"
+  }
+}

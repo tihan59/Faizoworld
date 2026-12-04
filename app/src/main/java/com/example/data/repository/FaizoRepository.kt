@@ -35,6 +35,7 @@ import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -42,6 +43,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -982,10 +985,17 @@ class FaizoRepository(
                 .collection("messages")
                 .whereArrayContains("memberUids", currentUserId)
                 .snapshots()
+                .conflate()
                 .map { snapshot ->
                     snapshot.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { (it.createdAt ?: Timestamp(Long.MAX_VALUE / 2, 0)).toDate().time }
+                        .sortedWith(
+                            compareBy<ChatMessage>(
+                                { it.createdAt?.seconds ?: (Long.MAX_VALUE / 2L) },
+                                { it.createdAt?.nanoseconds ?: 0 },
+                            ),
+                        )
                 }
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -3333,8 +3343,9 @@ class FaizoRepository(
             }
     }
 
+    @OptIn(FlowPreview::class)
     fun observePresenceMap(targetUids: List<String>): Flow<Map<String, UserPresence?>> {
-        val distinctUids = targetUids.filter { it.isNotBlank() }.distinct().take(40)
+        val distinctUids = targetUids.filter { it.isNotBlank() }.distinct().take(25)
         if (distinctUids.isEmpty()) return flowOf(emptyMap())
         val flows = distinctUids.map { uid ->
             observePresence(uid).map { presence -> uid to presence }
@@ -3342,6 +3353,8 @@ class FaizoRepository(
         return combine(flows) { entries ->
             entries.toMap()
         }
+            .conflate()
+            .debounce(150L)
             .distinctUntilChanged()
             .flowOn(Dispatchers.Default)
     }

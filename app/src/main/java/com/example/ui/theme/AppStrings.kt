@@ -322,8 +322,32 @@ interface AppStrings {
     val testNotificationSoundBtn: String
     val openNotificationSettingsBtn: String
     val notificationChannelMutedWarning: String
+    val notificationHeadsUpDisabledWarning: String
+    val batteryOptimizationTitle: String
+    val batteryOptimizationUnrestrictedDesc: String
+    val batteryOptimizationRestrictedDesc: String
+    val openBatterySettingsBtn: String
+    val allowUnrestrictedBatteryBtn: String
+    val autoStartTitle: String
+    val autoStartPendingDesc: String
+    val autoStartConfirmedDesc: String
+    val openAutoStartBtn: String
+    val recheckAutoStartBtn: String
+    val bgSetupDialogTitle: String
+    val bgSetupDialogBody: String
+    val bgSetupBatteryStepTitle: String
+    val bgSetupBatteryAllowedLabel: String
+    val bgSetupBatteryNeededLabel: String
+    val bgSetupAutoStartStepTitle: String
+    val bgSetupAutoStartGuide: String
+    val bgSetupDoneBtn: String
+    val bgSetupLaterBtn: String
     val testNotificationSentBody: String
     val backgroundNoteDesc: String
+    val inAppBannerOpenAction: String
+    val inAppBannerDismissDesc: String
+    val instantBgAlertsTitle: String
+    val instantBgAlertsDesc: String
     val versionCountryLabel: String
     val logOut: String
     val logoutConfirmTitle: String
@@ -1032,8 +1056,32 @@ private object EnglishAppStrings : AppStrings {
     override val testNotificationSoundBtn = "Test Sound & Alert"
     override val openNotificationSettingsBtn = "Alert Settings"
     override val notificationChannelMutedWarning = "Message sound is muted in Android settings. Tap Alert Settings to turn sound on."
-    override val testNotificationSentBody = "FaizoWorld notification sound is working!"
-    override val backgroundNoteDesc = "Live alerts work while FaizoWorld is open or minimized."
+    override val notificationHeadsUpDisabledWarning = "Pop-up banners are turned off for Messages. Tap Alert Settings and enable Pop on screen."
+    override val batteryOptimizationTitle = "Background Delivery"
+    override val batteryOptimizationUnrestrictedDesc = "Unrestricted — alerts can arrive even when closed"
+    override val batteryOptimizationRestrictedDesc = "Battery optimization may delay notifications when the app is closed. Allow Unrestricted battery access."
+    override val openBatterySettingsBtn = "Battery Settings"
+    override val allowUnrestrictedBatteryBtn = "Allow Unrestricted Battery"
+    override val autoStartTitle = "OEM AutoStart"
+    override val autoStartPendingDesc = "Enable AutoStart in phone settings so pop-up messages & calls wake up even after closing the app."
+    override val autoStartConfirmedDesc = "AutoStart settings opened — tap below anytime to double-check."
+    override val openAutoStartBtn = "Enable AutoStart"
+    override val recheckAutoStartBtn = "Open AutoStart Settings"
+    override val bgSetupDialogTitle = "Keep Alerts & Calls Instant"
+    override val bgSetupDialogBody = "To receive pop-up messages and incoming call rings immediately—even when minimized or screen is off—allow these device settings:"
+    override val bgSetupBatteryStepTitle = "Unrestricted Battery"
+    override val bgSetupBatteryAllowedLabel = "Allowed — FaizoWorld can run smoothly in the background"
+    override val bgSetupBatteryNeededLabel = "Tap to allow FaizoWorld to ignore battery optimization"
+    override val bgSetupAutoStartStepTitle = "Phone AutoStart"
+    override val bgSetupAutoStartGuide = "Turn ON AutoStart for FaizoWorld so alerts still arrive if the app is swiped closed."
+    override val bgSetupDoneBtn = "Done"
+    override val bgSetupLaterBtn = "Later"
+    override val testNotificationSentBody = "FaizoWorld pop-up notification & sound are working!"
+    override val backgroundNoteDesc = "Heads-up banners & push alerts support background and closed-app delivery."
+    override val inAppBannerOpenAction = "Open"
+    override val inAppBannerDismissDesc = "Dismiss alert"
+    override val instantBgAlertsTitle = "Instant Background Alerts (Free)"
+    override val instantBgAlertsDesc = "Keep a quiet live connection so pop-up alerts & calls arrive even when minimized or screen is off (no paid server needed)"
     override val versionCountryLabel = "Version 1.0 • Bangladesh"
     override val logOut = "Log Out"
     override val logoutConfirmTitle = "Log Out?"
@@ -1722,8 +1770,32 @@ private object BanglaAppStrings : AppStrings {
     override val testNotificationSoundBtn = "সাউন্ড টেস্ট করুন"
     override val openNotificationSettingsBtn = "অ্যালার্ট সেটিংস"
     override val notificationChannelMutedWarning = "ফোনের সেটিংস থেকে মেসেজ সাউন্ড মিউট করা আছে। চালু করতে অ্যালার্ট সেটিংসে যান।"
-    override val testNotificationSentBody = "FaizoWorld নোটিফিকেশন ও সাউন্ড ঠিকমতো কাজ করছে!"
-    override val backgroundNoteDesc = "অ্যাপ খোলা বা ব্যাকগ্রাউন্ডে চলমান অবস্থায় লাইভ নোটিফিকেশন কাজ করে।"
+    override val notificationHeadsUpDisabledWarning = "মেসেজ পপ-আপ ব্যানার বন্ধ আছে। অ্যালার্ট সেটিংস থেকে 'Pop on screen' চালু করুন।"
+    override val batteryOptimizationTitle = "ব্যাকগ্রাউন্ড ডেলিভারি"
+    override val batteryOptimizationUnrestrictedDesc = "আনরেস্ট্রিক্টেড — অ্যাপ বন্ধ থাকলেও নোটিফিকেশন আসবে"
+    override val batteryOptimizationRestrictedDesc = "ব্যাটারি অপটিমাইজেশনের কারণে অ্যাপ বন্ধ থাকলে নোটিফিকেশন দেরিতে আসতে পারে। 'Unrestricted' অনুমতি দিন।"
+    override val openBatterySettingsBtn = "ব্যাটারি সেটিংস"
+    override val allowUnrestrictedBatteryBtn = "ব্যাটারি অপটিমাইজেশন বন্ধ করুন"
+    override val autoStartTitle = "ফোনের AutoStart অনুমতি"
+    override val autoStartPendingDesc = "অ্যাপ পুরোপুরি বন্ধ করলেও সাথে সাথে মেসেজ ও কলের পপ-আপ পেতে সেটিংস থেকে AutoStart চালু করুন।"
+    override val autoStartConfirmedDesc = "AutoStart সেটিংস খোলা হয়েছে — প্রয়োজনে যেকোনো সময় আবার যাচাই করতে পারেন।"
+    override val openAutoStartBtn = "AutoStart চালু করুন"
+    override val recheckAutoStartBtn = "AutoStart সেটিংস খুলুন"
+    override val bgSetupDialogTitle = "তাৎক্ষণিক কল ও মেসেজ অ্যালার্ট"
+    override val bgSetupDialogBody = "অ্যাপ মিনিমাইজ বা স্ক্রিন বন্ধ থাকলেও হোয়াটসঅ্যাপের মতো সাথে সাথে পপ-আপ মেসেজ ও কল পেতে নিচের অনুমতিগুলো চালু রাখুন:"
+    override val bgSetupBatteryStepTitle = "ব্যাটারি আনরেস্ট্রিক্টেড"
+    override val bgSetupBatteryAllowedLabel = "অনুমতি দেওয়া আছে — ব্যাকগ্রাউন্ডে ঠিকমতো চলবে"
+    override val bgSetupBatteryNeededLabel = "ব্যাটারি অপটিমাইজেশন বন্ধ করতে ট্যাপ করে Allow দিন"
+    override val bgSetupAutoStartStepTitle = "ফোন AutoStart"
+    override val bgSetupAutoStartGuide = "সেটিংস থেকে FaizoWorld-এর AutoStart চালু (ON) করে দিন, যেন অ্যাপ সোয়াইপ করে বন্ধ করলেও অ্যালার্ট আসে।"
+    override val bgSetupDoneBtn = "হয়ে গেছে"
+    override val bgSetupLaterBtn = "পরে করবো"
+    override val testNotificationSentBody = "FaizoWorld পপ-আপ নোটিফিকেশন ও সাউন্ড ঠিকমতো কাজ করছে!"
+    override val backgroundNoteDesc = "অ্যাপ খোলা বা বন্ধ থাকলেও পপ-আপ ব্যানার ও পুশ অ্যালার্ট সমর্থিত।"
+    override val inAppBannerOpenAction = "খুলুন"
+    override val inAppBannerDismissDesc = "বন্ধ করুন"
+    override val instantBgAlertsTitle = "ইনস্ট্যান্ট ব্যাকগ্রাউন্ড অ্যালার্ট (ফ্রি)"
+    override val instantBgAlertsDesc = "অ্যাপ মিনিমাইজ বা স্ক্রিন বন্ধ থাকলেও সাথে সাথে মেসেজ ও কলের পপ-আপ পেতে চালু রাখুন (কোনো খরচ ছাড়াই)"
     override val versionCountryLabel = "ভার্সন ১.০ • বাংলাদেশ"
     override val logOut = "লগ আউট"
     override val logoutConfirmTitle = "লগ আউট করবেন?"

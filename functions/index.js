@@ -119,7 +119,22 @@ exports.onNewMessageSendPush = onDocumentCreated(
         ? "Sent a video"
         : message.messageType === "file"
         ? `Sent file: ${message.fileName || "Document"}`
+        : message.messageType === "poll"
+        ? `📊 Poll: ${(message.text || "New poll").slice(0, 120)}`
+        : message.messageType === "game"
+        ? message.gameKind === "ludo"
+          ? "🎲 Invited you to play Classic Ludo"
+          : "🎮 Sent a mini-game challenge"
+        : message.messageType === "countdown"
+        ? `⏳ ${(message.text || "Shared a countdown").slice(0, 140)}`
         : (message.text || "New message").slice(0, 160);
+
+    const timestampMillis = String(
+      message.createdAt?.toDate?.()?.getTime?.() ||
+        event.data?.createTime?.toDate?.()?.getTime?.() ||
+        Date.now()
+    );
+    const messageId = event.params.messageId || "";
 
     const response = await getMessaging().sendEachForMulticast({
       tokens: entries.map((e) => e.token),
@@ -130,15 +145,22 @@ exports.onNewMessageSendPush = onDocumentCreated(
       data: {
         type: "message",
         conversationId,
+        messageId,
+        timestampMillis,
         messageType: message.messageType || "text",
         title: senderName,
         body: preview,
       },
       android: {
         priority: "high",
+        ttl: 2419200000,
         notification: {
-          channelId: "faizo_messages_v3",
-          sound: "default",
+          channelId: "faizo_messages_v4",
+          icon: "ic_notification_faizo",
+          sound: "faizo_message_chime",
+          defaultVibrateTimings: true,
+          notificationPriority: "PRIORITY_MAX",
+          visibility: "PUBLIC",
         },
       },
     });
@@ -171,6 +193,7 @@ exports.onIncomingCallSendPush = onDocumentCreated(
         conversationId,
         callId,
         callType,
+        timestampMillis: String(Date.now()),
         title: callerName,
         body: callType === "video" ? "Incoming video call" : "Incoming voice call",
       },

@@ -43,8 +43,12 @@
 # App entry points, Services & BroadcastReceivers
 -keep class com.example.MainActivity { *; }
 -keep class com.example.data.notifications.FaizoMessagingService { *; }
+-keep class com.example.data.notifications.FaizoBackgroundAlertService { *; }
+-keep class com.example.data.notifications.FaizoBackgroundSyncJobService { *; }
 -keep class com.example.data.notifications.CallNotificationActionReceiver { *; }
+-keep class com.example.data.notifications.ScheduledMessageAlarmReceiver { *; }
 -keep class com.example.data.media.FaizoCallForegroundService { *; }
+-keep class com.example.widget.FaizoHomeWidgetProvider { *; }
 
 # Firebase App Check (Play Integrity) & Firebase AI Logic
 -keep class com.google.firebase.appcheck.** { *; }

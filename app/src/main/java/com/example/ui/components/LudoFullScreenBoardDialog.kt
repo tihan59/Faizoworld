@@ -97,7 +97,9 @@ fun FullScreenLudoBoardDialog(
 ) {
     val strings = rememberAppStrings()
     val haptic = LocalHapticFeedback.current
-    val state = LudoGameState.fromJson(gameMessage.gameBoard) ?: return
+    val state = remember(gameMessage.gameBoard) {
+        LudoGameState.fromJson(gameMessage.gameBoard)
+    } ?: return
 
     var soundEnabled by remember { mutableStateOf(true) }
     var isChatOpen by remember { mutableStateOf(false) }

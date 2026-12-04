@@ -298,22 +298,29 @@ fun ChatScreen(
     }
 
     var tempExpiryEpoch by remember { mutableIntStateOf(0) }
-    val nextTempDelaySeconds = remember(allMessages, allClearedVisibleMessages, tempExpiryEpoch) {
-        val now = System.currentTimeMillis()
-        var minRem = Long.MAX_VALUE
-        for (m in allMessages) {
-            if (m.isTemporaryNote()) {
-                val rem = m.remainingSeconds(now)
-                if (rem != null && rem > 0L && rem < minRem) minRem = rem
+    val hasTempNotes = remember(allMessages, allClearedVisibleMessages) {
+        allMessages.any { it.isTemporaryNote() } || allClearedVisibleMessages.any { it.isTemporaryNote() }
+    }
+    val nextTempDelaySeconds = remember(hasTempNotes, allMessages, allClearedVisibleMessages, tempExpiryEpoch) {
+        if (!hasTempNotes) {
+            null
+        } else {
+            val now = System.currentTimeMillis()
+            var minRem = Long.MAX_VALUE
+            for (m in allMessages) {
+                if (m.isTemporaryNote()) {
+                    val rem = m.remainingSeconds(now)
+                    if (rem != null && rem > 0L && rem < minRem) minRem = rem
+                }
             }
-        }
-        for (m in allClearedVisibleMessages) {
-            if (m.isTemporaryNote()) {
-                val rem = m.remainingSeconds(now)
-                if (rem != null && rem > 0L && rem < minRem) minRem = rem
+            for (m in allClearedVisibleMessages) {
+                if (m.isTemporaryNote()) {
+                    val rem = m.remainingSeconds(now)
+                    if (rem != null && rem > 0L && rem < minRem) minRem = rem
+                }
             }
+            if (minRem == Long.MAX_VALUE) null else minRem
         }
-        if (minRem == Long.MAX_VALUE) null else minRem
     }
     LaunchedEffect(nextTempDelaySeconds, tempExpiryEpoch) {
         if (nextTempDelaySeconds != null) {
@@ -328,16 +335,16 @@ fun ChatScreen(
         }
     }
 
-    val visibleMessages = remember(allMessages, tempExpiryEpoch) {
-        if (allMessages.none { it.isTemporaryNote() }) {
+    val visibleMessages = remember(hasTempNotes, allMessages, tempExpiryEpoch) {
+        if (!hasTempNotes) {
             allMessages
         } else {
             val now = System.currentTimeMillis()
             allMessages.filterNot { it.isTemporaryNote() && it.isExpired(now) }
         }
     }
-    val fullNonExpiredMessages = remember(allClearedVisibleMessages, tempExpiryEpoch) {
-        if (allClearedVisibleMessages.none { it.isTemporaryNote() }) {
+    val fullNonExpiredMessages = remember(hasTempNotes, allClearedVisibleMessages, tempExpiryEpoch) {
+        if (!hasTempNotes) {
             allClearedVisibleMessages
         } else {
             val now = System.currentTimeMillis()
@@ -667,30 +674,29 @@ fun ChatScreen(
         }
     }
 
-    // Auto-accept incoming call if opened via global call overlay Accept button
+    // Auto-accept incoming call if opened via global call overlay or notification Accept button
     LaunchedEffect(autoAcceptCallId, activeCall?.id, activeCall?.status) {
         val targetCallId = autoAcceptCallId ?: return@LaunchedEffect
         val call = activeCall ?: return@LaunchedEffect
         if (!autoAcceptedDone && call.id == targetCallId && call.isRinging() && call.callerId != currentUser.uid) {
-            autoAcceptedDone = true
+            val completeAccept: () -> Unit = {
+                if (!autoAcceptedDone) {
+                    val latestCall = activeCall?.takeIf { it.id == targetCallId } ?: call
+                    if (latestCall.isActive()) {
+                        autoAcceptedDone = true
+                        minimizedCallId = null
+                        val speakerDefault = defaultSpeakerForCall(isVideo = latestCall.isVideoCall())
+                        isSpeakerOn = speakerDefault
+                        callAudioController.startAudioSession(speakerOn = speakerDefault)
+                        viewModel.acceptVoiceCall(context, latestCall)
+                        showCallModal = true
+                    }
+                }
+            }
             if (call.isVideoCall()) {
-                ensureCameraAndMicPermissions {
-                    minimizedCallId = null
-                    val speakerDefault = defaultSpeakerForCall(isVideo = true)
-                    isSpeakerOn = speakerDefault
-                    callAudioController.startAudioSession(speakerOn = speakerDefault)
-                    viewModel.acceptVoiceCall(context, call)
-                    showCallModal = true
-                }
+                ensureCameraAndMicPermissions(completeAccept)
             } else {
-                ensureMicPermission {
-                    minimizedCallId = null
-                    val speakerDefault = defaultSpeakerForCall(isVideo = false)
-                    isSpeakerOn = speakerDefault
-                    callAudioController.startAudioSession(speakerOn = speakerDefault)
-                    viewModel.acceptVoiceCall(context, call)
-                    showCallModal = true
-                }
+                ensureMicPermission(completeAccept)
             }
         }
     }
@@ -754,7 +760,7 @@ fun ChatScreen(
     }
 
     // Real-time WebRTC call audio routing & elapsed timer
-    LaunchedEffect(activeCall?.id, activeCall?.status, activeCall?.joinedUids) {
+    LaunchedEffect(activeCall?.id, activeCall?.status, activeCall?.joinedUids, isStartingCall) {
         val call = activeCall
         val inCallAsParticipant = call != null && (
             (call.memberUids.size <= 2 && call.isConnected()) ||
@@ -778,7 +784,7 @@ fun ChatScreen(
                 }
                 delay(1000L)
             }
-        } else if (call == null) {
+        } else if (call == null && !isStartingCall) {
             callElapsedSeconds = 0L
             callAudioController.stopAudioSession()
         }
@@ -1367,24 +1373,19 @@ fun ChatScreen(
                         elapsedSeconds = callElapsedSeconds,
                         iceState = callIceState,
                         onAccept = {
+                            val performAccept: () -> Unit = {
+                                val latestCall = activeCall?.takeIf { it.id == call.id } ?: call
+                                minimizedCallId = null
+                                val speakerDefault = defaultSpeakerForCall(isVideo = latestCall.isVideoCall())
+                                isSpeakerOn = speakerDefault
+                                callAudioController.startAudioSession(speakerOn = speakerDefault)
+                                viewModel.acceptVoiceCall(context, latestCall)
+                                showCallModal = true
+                            }
                             if (call.isVideoCall()) {
-                                ensureCameraAndMicPermissions {
-                                    minimizedCallId = null
-                                    val speakerDefault = defaultSpeakerForCall(isVideo = true)
-                                    isSpeakerOn = speakerDefault
-                                    callAudioController.startAudioSession(speakerOn = speakerDefault)
-                                    viewModel.acceptVoiceCall(context, call)
-                                    showCallModal = true
-                                }
+                                ensureCameraAndMicPermissions(performAccept)
                             } else {
-                                ensureMicPermission {
-                                    minimizedCallId = null
-                                    val speakerDefault = defaultSpeakerForCall(isVideo = false)
-                                    isSpeakerOn = speakerDefault
-                                    callAudioController.startAudioSession(speakerOn = speakerDefault)
-                                    viewModel.acceptVoiceCall(context, call)
-                                    showCallModal = true
-                                }
+                                ensureMicPermission(performAccept)
                             }
                         },
                         onDecline = { viewModel.declineVoiceCall(call, conversation, currentUser.name) },

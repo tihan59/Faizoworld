@@ -136,6 +136,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -688,27 +689,36 @@ private class WebRtcTextureView(
     name: String,
 ) : TextureView(context), TextureView.SurfaceTextureListener, VideoSink {
     private val eglRenderer = EglRenderer(name)
+    private val eglLock = Any()
+
+    @Volatile
     private var isInitialized = false
+
+    @Volatile
     private var hasEglSurface = false
+
     private var attachedTrack: VideoTrack? = null
     private var currentMirror = false
 
     init {
         surfaceTextureListener = this
-        isOpaque = false
+        // Keep TextureView opaque so WebRTC EGL video frames are never composited invisibly inside a Dialog
+        isOpaque = true
     }
 
     fun initRenderer(eglContext: EglBase.Context) {
-        if (isInitialized) return
-        runCatching {
-            eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
-            isInitialized = true
-            eglRenderer.setMirror(currentMirror)
-            val currentTexture = surfaceTexture
-            if (isAvailable && currentTexture != null && !hasEglSurface) {
-                eglRenderer.createEglSurface(currentTexture)
-                hasEglSurface = true
-                updateAspectRatio(width, height)
+        synchronized(eglLock) {
+            if (isInitialized) return
+            runCatching {
+                eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+                isInitialized = true
+                eglRenderer.setMirror(currentMirror)
+                val currentTexture = surfaceTexture
+                if (isAvailable && currentTexture != null && !hasEglSurface) {
+                    eglRenderer.createEglSurface(currentTexture)
+                    hasEglSurface = true
+                    updateAspectRatio(width, height)
+                }
             }
         }
     }
@@ -716,17 +726,13 @@ private class WebRtcTextureView(
     fun setMirror(mirror: Boolean) {
         currentMirror = mirror
         if (isInitialized) {
-            eglRenderer.setMirror(mirror)
+            runCatching { eglRenderer.setMirror(mirror) }
         }
     }
 
     fun attachVideoTrack(track: VideoTrack?) {
         val prev = attachedTrack
         if (prev === track) {
-            if (track != null && isInitialized) {
-                // Keep existing sink attached
-                return
-            }
             return
         }
         prev?.let { old -> runCatching { old.removeSink(this) } }
@@ -740,38 +746,44 @@ private class WebRtcTextureView(
         attachedTrack?.let { old -> runCatching { old.removeSink(this) } }
         attachedTrack = null
         surfaceTextureListener = null
-        if (isInitialized) {
-            if (hasEglSurface) {
-                val latch = CountDownLatch(1)
-                runCatching {
-                    eglRenderer.releaseEglSurface { latch.countDown() }
-                    latch.await(400L, TimeUnit.MILLISECONDS)
+        synchronized(eglLock) {
+            if (isInitialized) {
+                if (hasEglSurface) {
+                    hasEglSurface = false
+                    val latch = CountDownLatch(1)
+                    runCatching {
+                        eglRenderer.releaseEglSurface { latch.countDown() }
+                        latch.await(150L, TimeUnit.MILLISECONDS)
+                    }
                 }
-                hasEglSurface = false
+                isInitialized = false
+                runCatching { eglRenderer.release() }
             }
-            isInitialized = false
-            runCatching { eglRenderer.release() }
         }
     }
 
     private fun updateAspectRatio(viewWidth: Int, viewHeight: Int) {
         if (isInitialized && viewWidth > 0 && viewHeight > 0) {
-            eglRenderer.setLayoutAspectRatio(viewWidth.toFloat() / viewHeight.toFloat())
+            runCatching {
+                eglRenderer.setLayoutAspectRatio(viewWidth.toFloat() / viewHeight.toFloat())
+            }
         }
     }
 
     override fun onFrame(frame: VideoFrame) {
         if (isInitialized && hasEglSurface) {
-            eglRenderer.onFrame(frame)
+            runCatching { eglRenderer.onFrame(frame) }
         }
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-        if (isInitialized && !hasEglSurface) {
-            runCatching {
-                eglRenderer.createEglSurface(surface)
-                hasEglSurface = true
-                updateAspectRatio(width, height)
+        synchronized(eglLock) {
+            if (isInitialized && !hasEglSurface) {
+                runCatching {
+                    eglRenderer.createEglSurface(surface)
+                    hasEglSurface = true
+                    updateAspectRatio(width, height)
+                }
             }
         }
     }
@@ -781,13 +793,15 @@ private class WebRtcTextureView(
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-        if (isInitialized && hasEglSurface) {
-            val latch = CountDownLatch(1)
-            runCatching {
-                eglRenderer.releaseEglSurface { latch.countDown() }
-                latch.await(400L, TimeUnit.MILLISECONDS)
+        synchronized(eglLock) {
+            if (isInitialized && hasEglSurface) {
+                hasEglSurface = false
+                val latch = CountDownLatch(1)
+                runCatching {
+                    eglRenderer.releaseEglSurface { latch.countDown() }
+                    latch.await(150L, TimeUnit.MILLISECONDS)
+                }
             }
-            hasEglSurface = false
         }
         return true
     }
@@ -2333,6 +2347,7 @@ fun VideoMessageContent(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun FullscreenVideoPlayerDialog(
     videoUrl: String,

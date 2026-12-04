@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -38,9 +41,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -68,22 +73,40 @@ fun LudoBoardCanvas(
     val isMyMovePhase = state.phase == LudoPhase.PLAYING &&
         state.turnPhase == LudoTurnPhase.NEED_MOVE &&
         activeSlot.uid == currentUserId
-    val movableSet = if (isMyMovePhase) {
-        LudoGameEngine.legalTokenIndices(state, state.turnColor, state.diceValue).toSet()
-    } else {
-        emptySet()
-    }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "ludoTokenPulse")
-    val pulseFraction by infiniteTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseScale",
-    )
+    val (allTokens, clusterKeys) = remember(state, currentUserId, isMyMovePhase) {
+        val movableSet = if (isMyMovePhase) {
+            LudoGameEngine.legalTokenIndices(state, state.turnColor, state.diceValue).toSet()
+        } else {
+            emptySet()
+        }
+        val tokens = buildList {
+            LudoColor.entries.forEach { color ->
+                val slot = state.slot(color)
+                if (slot.isJoined) {
+                    slot.tokens.forEachIndexed { idx, step ->
+                        val (r, c) = LudoGameEngine.tokenGridPosition(color, idx, step)
+                        add(
+                            PositionedLudoToken(
+                                color = color,
+                                tokenIndex = idx,
+                                step = step,
+                                rowFloat = r,
+                                colFloat = c,
+                                isMovable = isMyMovePhase && color == state.turnColor && movableSet.contains(idx),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        val clusters = tokens.groupBy { tok ->
+            val rk = (tok.rowFloat * 2f).roundToInt()
+            val ck = (tok.colFloat * 2f).roundToInt()
+            rk to ck
+        }
+        tokens to clusters
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -103,46 +126,10 @@ fun LudoBoardCanvas(
         ) {
             val boardWidthPx = constraints.maxWidth.toFloat()
             val cellPx = boardWidthPx / LudoGameEngine.GRID_SIZE
+            val density = LocalDensity.current
 
-            // 1. Static crisp 15x15 Classic Ludo board drawn in Canvas
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val cell = size.width / LudoGameEngine.GRID_SIZE
-                drawLudoGridAndPaths(cell)
-                drawLudoHomeBase(cell, 0, 0, LudoPalette.Red, LudoPalette.RedDark)
-                drawLudoHomeBase(cell, 0, 9, LudoPalette.Green, LudoPalette.GreenDark)
-                drawLudoHomeBase(cell, 9, 9, LudoPalette.Yellow, LudoPalette.YellowDark)
-                drawLudoHomeBase(cell, 9, 0, LudoPalette.Blue, LudoPalette.BlueDark)
-                drawLudoCenterHome(cell)
-            }
-
-            // 2. Collect all tokens for joined players and compute stacking offsets
-            val allTokens = buildList {
-                LudoColor.entries.forEach { color ->
-                    val slot = state.slot(color)
-                    if (slot.isJoined) {
-                        slot.tokens.forEachIndexed { idx, step ->
-                            val (r, c) = LudoGameEngine.tokenGridPosition(color, idx, step)
-                            add(
-                                PositionedLudoToken(
-                                    color = color,
-                                    tokenIndex = idx,
-                                    step = step,
-                                    rowFloat = r,
-                                    colFloat = c,
-                                    isMovable = isMyMovePhase && color == state.turnColor && movableSet.contains(idx),
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Group tokens sharing almost identical grid positions so stacked tokens never obscure one another
-            val clusterKeys = allTokens.groupBy { tok ->
-                val rk = (tok.rowFloat * 2f).roundToInt()
-                val ck = (tok.colFloat * 2f).roundToInt()
-                rk to ck
-            }
+            // 1. Static crisp 15x15 Classic Ludo board cached per board size
+            LudoStaticBoardBackground(modifier = Modifier.fillMaxSize())
 
             allTokens.forEach { token ->
                 val rk = (token.rowFloat * 2f).roundToInt()
@@ -184,12 +171,8 @@ fun LudoBoardCanvas(
                     label = "tokY_${token.color.key}_${token.tokenIndex}",
                 )
 
-                val tokenDp = with(androidx.compose.ui.platform.LocalDensity.current) {
-                    (cellPx * sizeFactor).toDp()
-                }
-                val touchSizeDp = with(androidx.compose.ui.platform.LocalDensity.current) {
-                    (cellPx * 1.1f).toDp()
-                }
+                val tokenDp = with(density) { (cellPx * sizeFactor).toDp() }
+                val touchSizeDp = with(density) { (cellPx * 1.1f).toDp() }
                 val halfTouchPx = (cellPx * 1.1f) / 2f
 
                 val fillColor = LudoPalette.colorFor(token.color)
@@ -218,12 +201,9 @@ fun LudoBoardCanvas(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (token.isMovable) {
-                        Box(
-                            modifier = Modifier
-                                .size(tokenDp * pulseFraction)
-                                .clip(CircleShape)
-                                .background(fillColor.copy(alpha = 0.28f))
-                                .border(2.dp, Color.White, CircleShape),
+                        LudoMovableTokenPulseRing(
+                            tokenDp = tokenDp,
+                            fillColor = fillColor,
                         )
                     }
 
@@ -251,6 +231,47 @@ fun LudoBoardCanvas(
             }
         }
     }
+}
+
+@Composable
+private fun LudoMovableTokenPulseRing(
+    tokenDp: Dp,
+    fillColor: Color,
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "ludoTokenPulse")
+    val pulseFraction by infiniteTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulseScale",
+    )
+    Box(
+        modifier = Modifier
+            .size(tokenDp * pulseFraction)
+            .clip(CircleShape)
+            .background(fillColor.copy(alpha = 0.28f))
+            .border(2.dp, Color.White, CircleShape),
+    )
+}
+
+@Composable
+private fun LudoStaticBoardBackground(modifier: Modifier = Modifier) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val cell = size.width / LudoGameEngine.GRID_SIZE
+            onDrawBehind {
+                drawLudoGridAndPaths(cell)
+                drawLudoHomeBase(cell, 0, 0, LudoPalette.Red, LudoPalette.RedDark)
+                drawLudoHomeBase(cell, 0, 9, LudoPalette.Green, LudoPalette.GreenDark)
+                drawLudoHomeBase(cell, 9, 9, LudoPalette.Yellow, LudoPalette.YellowDark)
+                drawLudoHomeBase(cell, 9, 0, LudoPalette.Blue, LudoPalette.BlueDark)
+                drawLudoCenterHome(cell)
+            }
+        },
+    )
 }
 
 private fun DrawScope.drawLudoGridAndPaths(cell: Float) {

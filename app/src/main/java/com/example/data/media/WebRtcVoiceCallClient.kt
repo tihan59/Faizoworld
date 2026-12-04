@@ -31,7 +31,11 @@ import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SoftwareVideoDecoderFactory
+import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoDecoderFactory
+import org.webrtc.VideoEncoderFactory
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -40,6 +44,30 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 
 private const val WEBRTC_TAG = "WebRtcVoiceCall"
+
+internal object WebRtcEngineGlobals {
+    @Volatile
+    private var factoryGlobalsInitialized = false
+
+    fun ensureInitialized(appContext: Context): Boolean {
+        if (factoryGlobalsInitialized) return true
+        return synchronized(this) {
+            if (factoryGlobalsInitialized) return@synchronized true
+            try {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .setEnableInternalTracer(false)
+                        .createInitializationOptions()
+                )
+                factoryGlobalsInitialized = true
+                true
+            } catch (t: Throwable) {
+                Log.e(WEBRTC_TAG, "PeerConnectionFactory.initialize failed", t)
+                false
+            }
+        }
+    }
+}
 
 class WebRtcVoiceCallClient(context: Context) {
     private val appContext = context.applicationContext
@@ -98,11 +126,116 @@ class WebRtcVoiceCallClient(context: Context) {
 
     private fun runOnWorker(block: () -> Unit) {
         if (isDisposed || executor.isShutdown) return
-        runCatching {
+        try {
             executor.execute {
                 if (isDisposed) return@execute
-                block()
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    Log.e(WEBRTC_TAG, "Uncaught WebRTC worker error", t)
+                    if (!isDisposed && _callError.value == null) {
+                        _callError.value = "Call media engine encountered an error."
+                    }
+                }
             }
+        } catch (t: Throwable) {
+            Log.w(WEBRTC_TAG, "Failed to schedule WebRTC task", t)
+        }
+    }
+
+    private fun createSafeEglBase(): EglBase? {
+        return try {
+            EglBase.create(null, EglBase.CONFIG_PLAIN)
+        } catch (t: Throwable) {
+            Log.w(WEBRTC_TAG, "Default EglBase.create failed, falling back to Egl10", t)
+            try {
+                EglBase.createEgl10(EglBase.CONFIG_PLAIN)
+            } catch (t2: Throwable) {
+                Log.e(WEBRTC_TAG, "All EglBase creation attempts failed", t2)
+                null
+            }
+        }
+    }
+
+    private fun createSafeAudioDeviceModule(): JavaAudioDeviceModule {
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        val useHwAec = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
+        val useHwNs = runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
+
+        val recordCallbacks = object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+            override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                Log.w(WEBRTC_TAG, "AudioRecord init error: $errorMessage")
+            }
+
+            override fun onWebRtcAudioRecordStartError(
+                errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                errorMessage: String?,
+            ) {
+                Log.w(WEBRTC_TAG, "AudioRecord start error [$errorCode]: $errorMessage")
+            }
+
+            override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                Log.w(WEBRTC_TAG, "AudioRecord runtime error: $errorMessage")
+            }
+        }
+        val trackCallbacks = object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+            override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                Log.w(WEBRTC_TAG, "AudioTrack init error: $errorMessage")
+            }
+
+            override fun onWebRtcAudioTrackStartError(
+                errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                errorMessage: String?,
+            ) {
+                Log.w(WEBRTC_TAG, "AudioTrack start error [$errorCode]: $errorMessage")
+            }
+
+            override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                Log.w(WEBRTC_TAG, "AudioTrack runtime error: $errorMessage")
+            }
+        }
+
+        return try {
+            JavaAudioDeviceModule.builder(appContext)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioAttributes(audioAttributes)
+                .setUseHardwareAcousticEchoCanceler(useHwAec)
+                .setUseHardwareNoiseSuppressor(useHwNs)
+                .setAudioRecordErrorCallback(recordCallbacks)
+                .setAudioTrackErrorCallback(trackCallbacks)
+                .createAudioDeviceModule()
+        } catch (t: Throwable) {
+            Log.w(WEBRTC_TAG, "Primary JavaAudioDeviceModule init failed, retrying safe fallback", t)
+            JavaAudioDeviceModule.builder(appContext)
+                .setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioAttributes(audioAttributes)
+                .setUseHardwareAcousticEchoCanceler(false)
+                .setUseHardwareNoiseSuppressor(false)
+                .setAudioRecordErrorCallback(recordCallbacks)
+                .setAudioTrackErrorCallback(trackCallbacks)
+                .createAudioDeviceModule()
+        }
+    }
+
+    private fun createSafeEncoderFactory(eglContext: EglBase.Context): VideoEncoderFactory {
+        return try {
+            DefaultVideoEncoderFactory(eglContext, true, false)
+        } catch (t: Throwable) {
+            Log.w(WEBRTC_TAG, "Hardware VideoEncoderFactory failed, falling back to software", t)
+            SoftwareVideoEncoderFactory()
+        }
+    }
+
+    private fun createSafeDecoderFactory(eglContext: EglBase.Context): VideoDecoderFactory {
+        return try {
+            DefaultVideoDecoderFactory(eglContext)
+        } catch (t: Throwable) {
+            Log.w(WEBRTC_TAG, "Hardware VideoDecoderFactory failed, falling back to software", t)
+            SoftwareVideoDecoderFactory()
         }
     }
 
@@ -114,9 +247,13 @@ class WebRtcVoiceCallClient(context: Context) {
         peerConnection?.let { return it }
 
         return try {
-            ensureFactoryInitialized(appContext)
+            if (!WebRtcEngineGlobals.ensureInitialized(appContext)) {
+                _callError.value = "Media engine could not initialize."
+                return null
+            }
+
             val currentEgl = if (isVideo) {
-                EglBase.create().also {
+                createSafeEglBase()?.also {
                     eglBase = it
                     _eglBaseContextFlow.value = it.eglBaseContext
                 }
@@ -124,53 +261,9 @@ class WebRtcVoiceCallClient(context: Context) {
                 null
             }
 
-            val audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-
-            val useHwAec = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
-            val useHwNs = runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
-
-            val adm = JavaAudioDeviceModule.builder(appContext)
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                .setAudioAttributes(audioAttributes)
-                .setUseHardwareAcousticEchoCanceler(useHwAec)
-                .setUseHardwareNoiseSuppressor(useHwNs)
-                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
-                    override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
-                        Log.w(WEBRTC_TAG, "AudioRecord init error: $errorMessage")
-                    }
-
-                    override fun onWebRtcAudioRecordStartError(
-                        errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
-                        errorMessage: String?,
-                    ) {
-                        Log.w(WEBRTC_TAG, "AudioRecord start error [$errorCode]: $errorMessage")
-                    }
-
-                    override fun onWebRtcAudioRecordError(errorMessage: String?) {
-                        Log.w(WEBRTC_TAG, "AudioRecord runtime error: $errorMessage")
-                    }
-                })
-                .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
-                    override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
-                        Log.w(WEBRTC_TAG, "AudioTrack init error: $errorMessage")
-                    }
-
-                    override fun onWebRtcAudioTrackStartError(
-                        errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
-                        errorMessage: String?,
-                    ) {
-                        Log.w(WEBRTC_TAG, "AudioTrack start error [$errorCode]: $errorMessage")
-                    }
-
-                    override fun onWebRtcAudioTrackError(errorMessage: String?) {
-                        Log.w(WEBRTC_TAG, "AudioTrack runtime error: $errorMessage")
-                    }
-                })
-                .createAudioDeviceModule()
-            adm.setMicrophoneMute(isLocallyMuted)
+            val adm = createSafeAudioDeviceModule().apply {
+                setMicrophoneMute(isLocallyMuted)
+            }
             audioDeviceModule = adm
 
             val pcfBuilder = PeerConnectionFactory.builder()
@@ -178,12 +271,8 @@ class WebRtcVoiceCallClient(context: Context) {
                 .setAudioDeviceModule(adm)
             if (currentEgl != null) {
                 pcfBuilder
-                    .setVideoEncoderFactory(
-                        DefaultVideoEncoderFactory(currentEgl.eglBaseContext, true, true)
-                    )
-                    .setVideoDecoderFactory(
-                        DefaultVideoDecoderFactory(currentEgl.eglBaseContext)
-                    )
+                    .setVideoEncoderFactory(createSafeEncoderFactory(currentEgl.eglBaseContext))
+                    .setVideoDecoderFactory(createSafeDecoderFactory(currentEgl.eglBaseContext))
             }
             val pcf = pcfBuilder.createPeerConnectionFactory()
             factory = pcf
@@ -192,6 +281,10 @@ class WebRtcVoiceCallClient(context: Context) {
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+                tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+                iceCandidatePoolSize = 2
             }
 
             val pc = pcf.createPeerConnection(
@@ -201,8 +294,10 @@ class WebRtcVoiceCallClient(context: Context) {
 
                     override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                         if (isDisposed) return
-                        _iceState.value = newState
-                        Log.d(WEBRTC_TAG, "ICE state -> $newState")
+                        runCatching {
+                            _iceState.value = newState
+                            Log.d(WEBRTC_TAG, "ICE state -> $newState")
+                        }
                     }
 
                     override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
@@ -211,7 +306,7 @@ class WebRtcVoiceCallClient(context: Context) {
 
                     override fun onIceCandidate(candidate: IceCandidate?) {
                         if (candidate != null && !isDisposed) {
-                            onIceCandidate(candidate)
+                            runCatching { onIceCandidate(candidate) }
                         }
                     }
 
@@ -219,8 +314,10 @@ class WebRtcVoiceCallClient(context: Context) {
 
                     override fun onAddStream(stream: MediaStream?) {
                         if (isDisposed) return
-                        stream?.audioTracks?.firstOrNull()?.let { handleRemoteTrack(it) }
-                        stream?.videoTracks?.firstOrNull()?.let { handleRemoteTrack(it) }
+                        runCatching {
+                            stream?.audioTracks?.firstOrNull()?.let { handleRemoteTrack(it) }
+                            stream?.videoTracks?.firstOrNull()?.let { handleRemoteTrack(it) }
+                        }
                     }
 
                     override fun onRemoveStream(stream: MediaStream?) = Unit
@@ -231,12 +328,12 @@ class WebRtcVoiceCallClient(context: Context) {
 
                     override fun onTrack(transceiver: RtpTransceiver?) {
                         if (isDisposed) return
-                        handleRemoteTrack(transceiver?.receiver?.track())
+                        runCatching { handleRemoteTrack(transceiver?.receiver?.track()) }
                     }
 
                     override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                         if (isDisposed) return
-                        handleRemoteTrack(receiver?.track())
+                        runCatching { handleRemoteTrack(receiver?.track()) }
                     }
                 },
             ) ?: return null
@@ -256,8 +353,12 @@ class WebRtcVoiceCallClient(context: Context) {
             localAudioTrack = track
             pc.addTrack(track, listOf("faizo_voice_stream"))
 
-            if (isVideo && currentEgl != null) {
-                val localVideoReady = setupLocalVideoTrack(pcf, pc, currentEgl)
+            if (isVideo) {
+                val localVideoReady = if (currentEgl != null) {
+                    setupLocalVideoTrack(pcf, pc, currentEgl)
+                } else {
+                    false
+                }
                 if (!localVideoReady) {
                     runCatching {
                         pc.addTransceiver(
@@ -275,8 +376,8 @@ class WebRtcVoiceCallClient(context: Context) {
             pendingRemoteCandidates.clear()
             seenCandidateKeys.clear()
             pc
-        } catch (e: Exception) {
-            Log.e(WEBRTC_TAG, "Failed to initialize WebRTC PeerConnection", e)
+        } catch (t: Throwable) {
+            Log.e(WEBRTC_TAG, "Failed to initialize WebRTC PeerConnection", t)
             _callError.value = "Media engine could not initialize."
             null
         }
@@ -286,14 +387,26 @@ class WebRtcVoiceCallClient(context: Context) {
         if (isDisposed || track == null) return
         when (track) {
             is AudioTrack -> {
-                track.setEnabled(true)
-                track.setVolume(1.0)
+                runCatching {
+                    track.setEnabled(true)
+                    track.setVolume(1.0)
+                }
             }
             is VideoTrack -> {
-                track.setEnabled(true)
-                if (_remoteVideoTrack.value !== track) {
-                    _remoteVideoTrack.value = track
+                runCatching {
+                    track.setEnabled(true)
+                    if (_remoteVideoTrack.value !== track) {
+                        _remoteVideoTrack.value = track
+                    }
                 }
+            }
+        }
+    }
+
+    private fun activateRemoteTracksOnReceivers(pc: PeerConnection) {
+        runCatching {
+            pc.receivers.forEach { receiver ->
+                handleRemoteTrack(receiver.track())
             }
         }
     }
@@ -303,69 +416,97 @@ class WebRtcVoiceCallClient(context: Context) {
         pc: PeerConnection,
         currentEgl: EglBase,
     ): Boolean {
-        return try {
-            val enumerator: CameraEnumerator = if (Camera2Enumerator.isSupported(appContext)) {
-                Camera2Enumerator(appContext)
-            } else {
-                Camera1Enumerator(true)
-            }
-            val deviceNames = enumerator.deviceNames
-            val frontName = deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
-            val chosenName = frontName ?: deviceNames.firstOrNull()
-            if (chosenName == null) {
-                _callError.value = "No camera found on this device."
-                return false
-            }
-            _isFrontCamera.value = enumerator.isFrontFacing(chosenName)
-
-            val supportedFormats = runCatching { enumerator.getSupportedFormats(chosenName) }
-                .getOrNull()
-                .orEmpty()
-            val (captureWidth, captureHeight, captureFps) = selectPreferredCaptureFormat(supportedFormats)
-            activeCaptureFormat = Triple(captureWidth, captureHeight, captureFps)
-
-            val eventsHandler = object : CameraVideoCapturer.CameraEventsHandler {
-                override fun onCameraError(errorDescription: String?) {
-                    Log.w(WEBRTC_TAG, "Camera error: $errorDescription")
-                }
-
-                override fun onCameraDisconnected() {
-                    Log.w(WEBRTC_TAG, "Camera disconnected")
-                }
-
-                override fun onCameraFreezed(errorDescription: String?) {
-                    Log.w(WEBRTC_TAG, "Camera freezed: $errorDescription")
-                }
-
-                override fun onCameraOpening(cameraName: String?) = Unit
-                override fun onFirstFrameAvailable() = Unit
-                override fun onCameraClosed() = Unit
+        val eventsHandler = object : CameraVideoCapturer.CameraEventsHandler {
+            override fun onCameraError(errorDescription: String?) {
+                Log.w(WEBRTC_TAG, "Camera error: $errorDescription")
             }
 
-            val capturer = enumerator.createCapturer(chosenName, eventsHandler) ?: return false
-            val textureHelper = SurfaceTextureHelper.create("FaizoVideoThread", currentEgl.eglBaseContext)
-            val source = pcf.createVideoSource(capturer.isScreencast)
-            capturer.initialize(textureHelper, appContext, source.capturerObserver)
-            if (_isCameraEnabled.value) {
-                capturer.startCapture(captureWidth, captureHeight, captureFps)
-                isCapturingVideo = true
+            override fun onCameraDisconnected() {
+                Log.w(WEBRTC_TAG, "Camera disconnected")
             }
 
-            val track = pcf.createVideoTrack("faizo_video_track", source).apply {
-                setEnabled(_isCameraEnabled.value)
+            override fun onCameraFreezed(errorDescription: String?) {
+                Log.w(WEBRTC_TAG, "Camera freezed: $errorDescription")
             }
-            videoCapturer = capturer
-            surfaceTextureHelper = textureHelper
-            videoSource = source
-            localVideoTrackInternal = track
-            _localVideoTrack.value = track
-            pc.addTrack(track, listOf("faizo_voice_stream"))
-            true
-        } catch (e: Exception) {
-            Log.w(WEBRTC_TAG, "Failed to start local camera capture", e)
-            _callError.value = "Camera preview could not start."
-            false
+
+            override fun onCameraOpening(cameraName: String?) = Unit
+            override fun onFirstFrameAvailable() = Unit
+            override fun onCameraClosed() = Unit
         }
+
+        val enumerators = buildList<CameraEnumerator> {
+            runCatching {
+                if (Camera2Enumerator.isSupported(appContext)) {
+                    add(Camera2Enumerator(appContext))
+                }
+            }
+            runCatching {
+                add(Camera1Enumerator(true))
+            }
+        }
+
+        for (enumerator in enumerators) {
+            try {
+                val deviceNames = enumerator.deviceNames ?: continue
+                val frontName = deviceNames.firstOrNull { runCatching { enumerator.isFrontFacing(it) }.getOrDefault(false) }
+                val chosenName = frontName ?: deviceNames.firstOrNull() ?: continue
+                _isFrontCamera.value = runCatching { enumerator.isFrontFacing(chosenName) }.getOrDefault(true)
+
+                val supportedFormats = runCatching { enumerator.getSupportedFormats(chosenName) }
+                    .getOrNull()
+                    .orEmpty()
+                val (captureWidth, captureHeight, captureFps) = selectPreferredCaptureFormat(supportedFormats)
+
+                val capturer = enumerator.createCapturer(chosenName, eventsHandler) ?: continue
+                val textureHelper = SurfaceTextureHelper.create("FaizoVideoThread", currentEgl.eglBaseContext)
+                if (textureHelper == null) {
+                    runCatching { capturer.dispose() }
+                    continue
+                }
+                val source = pcf.createVideoSource(capturer.isScreencast)
+                capturer.initialize(textureHelper, appContext, source.capturerObserver)
+
+                var chosenFormat = Triple(captureWidth, captureHeight, captureFps)
+                if (_isCameraEnabled.value) {
+                    val startedPrimary = runCatching {
+                        capturer.startCapture(captureWidth, captureHeight, captureFps)
+                        true
+                    }.getOrDefault(false)
+
+                    if (!startedPrimary) {
+                        val startedSafe = runCatching {
+                            capturer.startCapture(320, 240, 15)
+                            chosenFormat = Triple(320, 240, 15)
+                            true
+                        }.getOrDefault(false)
+                        if (!startedSafe) {
+                            runCatching { capturer.dispose() }
+                            runCatching { source.dispose() }
+                            runCatching { textureHelper.dispose() }
+                            continue
+                        }
+                    }
+                    isCapturingVideo = true
+                }
+
+                activeCaptureFormat = chosenFormat
+                val track = pcf.createVideoTrack("faizo_video_track", source).apply {
+                    setEnabled(_isCameraEnabled.value)
+                }
+                videoCapturer = capturer
+                surfaceTextureHelper = textureHelper
+                videoSource = source
+                localVideoTrackInternal = track
+                _localVideoTrack.value = track
+                pc.addTrack(track, listOf("faizo_voice_stream"))
+                return true
+            } catch (t: Throwable) {
+                Log.w(WEBRTC_TAG, "Camera enumerator ${enumerator::class.simpleName} failed, trying fallback", t)
+            }
+        }
+
+        _callError.value = "Camera preview could not start."
+        return false
     }
 
     private fun buildIceServers(): List<PeerConnection.IceServer> {
@@ -437,6 +578,7 @@ class WebRtcVoiceCallClient(context: Context) {
                             lastAppliedAnswerSdp = answerSdp
                             val activePc = peerConnection ?: return@runOnWorker
                             flushPendingCandidates(activePc)
+                            activateRemoteTracksOnReceivers(activePc)
                         }
                     }
 
@@ -499,6 +641,21 @@ class WebRtcVoiceCallClient(context: Context) {
                             lastAppliedOfferSdp = offerSdp
                             val activePc = peerConnection ?: return@runOnWorker
                             flushPendingCandidates(activePc)
+                            activateRemoteTracksOnReceivers(activePc)
+                            if (isVideo && localVideoTrackInternal != null) {
+                                runCatching {
+                                    activePc.transceivers
+                                        .filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                                        .forEach { transceiver ->
+                                            if (transceiver.sender.track() == null) {
+                                                transceiver.sender.setTrack(localVideoTrackInternal, false)
+                                            }
+                                            if (transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV) {
+                                                transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                                            }
+                                        }
+                                }
+                            }
                             val sdpConstraints = MediaConstraints().apply {
                                 mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
                                 mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideo) "true" else "false"))
@@ -562,51 +719,43 @@ class WebRtcVoiceCallClient(context: Context) {
 
     private fun flushPendingCandidates(pc: PeerConnection) {
         isRemoteDescriptionSet = true
-        pendingRemoteCandidates.forEach { pc.addIceCandidate(it) }
+        pendingRemoteCandidates.forEach { cand -> runCatching { pc.addIceCandidate(cand) } }
         pendingRemoteCandidates.clear()
     }
 
     fun setMuted(muted: Boolean) {
         isLocallyMuted = muted
         runOnWorker {
-            try {
-                audioDeviceModule?.setMicrophoneMute(muted)
-                localAudioTrack?.setEnabled(!muted)
-            } catch (e: Exception) {
-                Log.w(WEBRTC_TAG, "Failed to update mic track mute state", e)
-            }
+            runCatching { audioDeviceModule?.setMicrophoneMute(muted) }
+            runCatching { localAudioTrack?.setEnabled(!muted) }
         }
     }
 
     fun setVideoEnabled(enabled: Boolean) {
         _isCameraEnabled.value = enabled
         runOnWorker {
-            try {
-                localVideoTrackInternal?.setEnabled(enabled)
-                val capturer = videoCapturer
-                if (capturer != null) {
-                    if (enabled && !isCapturingVideo) {
-                        val (w, h, fps) = activeCaptureFormat ?: Triple(640, 480, 24)
-                        runCatching {
-                            capturer.startCapture(w, h, fps)
-                            isCapturingVideo = true
-                        }.onFailure { err ->
-                            Log.w(WEBRTC_TAG, "Failed to resume camera capture", err)
-                        }
-                    } else if (!enabled && isCapturingVideo) {
-                        runCatching { capturer.stopCapture() }
-                        isCapturingVideo = false
+            runCatching { localVideoTrackInternal?.setEnabled(enabled) }
+            val capturer = videoCapturer
+            if (capturer != null) {
+                if (enabled && !isCapturingVideo) {
+                    val (w, h, fps) = activeCaptureFormat ?: Triple(640, 480, 24)
+                    runCatching {
+                        capturer.startCapture(w, h, fps)
+                        isCapturingVideo = true
+                    }.onFailure { err ->
+                        Log.w(WEBRTC_TAG, "Failed to resume camera capture", err)
                     }
+                } else if (!enabled && isCapturingVideo) {
+                    runCatching { capturer.stopCapture() }
+                    isCapturingVideo = false
                 }
-            } catch (e: Exception) {
-                Log.w(WEBRTC_TAG, "Failed to update video track state", e)
             }
         }
     }
 
     fun switchCamera() {
         runOnWorker {
-            try {
+            runCatching {
                 videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                     override fun onCameraSwitchDone(isFront: Boolean) {
                         _isFrontCamera.value = isFront
@@ -616,8 +765,8 @@ class WebRtcVoiceCallClient(context: Context) {
                         Log.w(WEBRTC_TAG, "Switch camera failed: $errorDescription")
                     }
                 })
-            } catch (e: Exception) {
-                Log.w(WEBRTC_TAG, "Failed to switch camera", e)
+            }.onFailure { err ->
+                Log.w(WEBRTC_TAG, "Failed to switch camera", err)
             }
         }
     }
@@ -678,8 +827,13 @@ class WebRtcVoiceCallClient(context: Context) {
                 runCatching { audioDeviceModule?.release() }
                 audioDeviceModule = null
 
-                runCatching { eglBase?.release() }
+                val eglToRelease = eglBase
                 eglBase = null
+                if (eglToRelease != null) {
+                    // Yield briefly so Compose UI VideoSinks can release EGL surfaces before shared context dies
+                    runCatching { Thread.sleep(120L) }
+                    runCatching { eglToRelease.release() }
+                }
 
                 isRemoteDescriptionSet = false
                 pendingRemoteCandidates.clear()
@@ -705,22 +859,6 @@ class WebRtcVoiceCallClient(context: Context) {
             "stun:stun4.l.google.com:19302",
             "stun:stun.cloudflare.com:3478",
         )
-
-        @Volatile
-        private var factoryGlobalsInitialized = false
-
-        private fun ensureFactoryInitialized(appContext: Context) {
-            if (factoryGlobalsInitialized) return
-            synchronized(this) {
-                if (factoryGlobalsInitialized) return
-                PeerConnectionFactory.initialize(
-                    PeerConnectionFactory.InitializationOptions.builder(appContext)
-                        .setEnableInternalTracer(false)
-                        .createInitializationOptions()
-                )
-                factoryGlobalsInitialized = true
-            }
-        }
 
         internal fun parseIceUrls(raw: String): List<String> {
             return raw.split(",", ";", "\n")

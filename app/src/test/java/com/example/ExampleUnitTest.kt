@@ -16,7 +16,10 @@ import com.example.data.nearby.MeshPacketType
 import com.example.data.nearby.MorseCodeCodec
 import com.example.data.nearby.MorsePulseKind
 import com.example.data.nearby.NearbyMeshPacket
+import com.example.data.notifications.BatteryAndAutoStartHelper
 import com.example.data.notifications.CallNotificationActionReceiver
+import com.example.data.notifications.FaizoBackgroundAlertService
+import com.example.data.notifications.OemBrandFamily
 import com.example.data.notifications.ScheduledMessageItem
 import com.example.data.notifications.ScheduledMessagesSerializer
 import com.example.data.qr.QrConnectUtils
@@ -74,8 +77,10 @@ import com.example.ui.screens.SPLASH_CAPTION_TEXT
 import com.example.ui.screens.SPLASH_DURATION_MS
 import com.example.ui.screens.defaultSpeakerForCall
 import com.example.ui.screens.shouldKeepOrOpenCallModal
+import com.example.ui.shouldManuallyPlayInAppTone
 import com.example.ui.shouldNotifyInAppMessage
 import com.example.ui.shouldPlayInAppMessageSound
+import com.example.ui.shouldPostSilentOsNotification
 import com.example.ui.theme.resolveDarkTheme
 import com.example.ui.viewmodel.AuthProfileViewModel
 import com.example.ui.viewmodel.ChatDetailViewModel
@@ -1724,5 +1729,115 @@ class ExampleUnitTest {
         )
         assertTrue(ludoMsg.isLudoGame())
         assertEquals("🎲 Classic Ludo", FaizoRepository.previewSnippetFor(ludoMsg))
+    }
+
+    @Test
+    fun notificationHeadsUpRoutingAndDeduplication_workAcrossForegroundAndBackground() {
+        FaizoNotificationHelper.resetDedupCacheForTesting()
+        assertTrue(FaizoNotificationHelper.markIfNewNotification("msg_c1_1001"))
+        assertFalse(FaizoNotificationHelper.markIfNewNotification("msg_c1_1001"))
+        assertTrue(FaizoNotificationHelper.markIfNewNotification("msg_c1_1002"))
+        assertTrue(FaizoNotificationHelper.markIfNewNotification(""))
+
+        FaizoNotificationHelper.updateForegroundState(
+            isForeground = true,
+            activeConversationId = "c1",
+            quietFocus = false,
+            inCall = false,
+        )
+        assertTrue(FaizoNotificationHelper.shouldSkipForegroundNotification("c1"))
+        assertFalse(FaizoNotificationHelper.shouldSkipForegroundNotification("c2"))
+
+        FaizoNotificationHelper.updateForegroundState(
+            isForeground = false,
+            activeConversationId = "c1",
+            quietFocus = false,
+            inCall = false,
+        )
+        assertFalse(FaizoNotificationHelper.shouldSkipForegroundNotification("c1"))
+
+        assertFalse(shouldPostSilentOsNotification(quietFocusEnabled = false, isInActiveCall = false))
+        assertTrue(shouldPostSilentOsNotification(quietFocusEnabled = true, isInActiveCall = false))
+        assertTrue(shouldPostSilentOsNotification(quietFocusEnabled = false, isInActiveCall = true))
+
+        // Avoid double chime when OS heads-up channel already plays notification sound
+        assertFalse(
+            shouldManuallyPlayInAppTone(
+                isAppForeground = true,
+                shouldPlaySound = true,
+                isInActiveCall = false,
+                didShowOsNotification = true,
+                isOsChannelAudible = true,
+            )
+        )
+        // Still play crisp chime inside open active chat or when OS channel is muted
+        assertTrue(
+            shouldManuallyPlayInAppTone(
+                isAppForeground = true,
+                shouldPlaySound = true,
+                isInActiveCall = false,
+                didShowOsNotification = false,
+                isOsChannelAudible = true,
+            )
+        )
+        assertTrue(
+            shouldManuallyPlayInAppTone(
+                isAppForeground = true,
+                shouldPlaySound = true,
+                isInActiveCall = false,
+                didShowOsNotification = true,
+                isOsChannelAudible = false,
+            )
+        )
+    }
+
+    @Test
+    fun backgroundAlertService_resolvesRemoteMessagingTypeOnApi34Plus() {
+        assertEquals(0, FaizoBackgroundAlertService.resolveServiceType(Build.VERSION_CODES.TIRAMISU))
+        assertEquals(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+            FaizoBackgroundAlertService.resolveServiceType(Build.VERSION_CODES.UPSIDE_DOWN_CAKE),
+        )
+        assertEquals("faizo_bg_listener", FaizoNotificationHelper.CHANNEL_BACKGROUND_LISTENER)
+    }
+
+    @Test
+    fun batteryAndAutoStartHelper_detectsOemBrandsAndCandidateComponents() {
+        assertEquals(
+            OemBrandFamily.XIAOMI,
+            BatteryAndAutoStartHelper.detectOemBrand(manufacturer = "Xiaomi", brand = "Redmi"),
+        )
+        assertEquals(
+            OemBrandFamily.OPPO_REALME,
+            BatteryAndAutoStartHelper.detectOemBrand(manufacturer = "realme", brand = "realme"),
+        )
+        assertEquals(
+            OemBrandFamily.VIVO,
+            BatteryAndAutoStartHelper.detectOemBrand(manufacturer = "vivo", brand = "iQOO"),
+        )
+        assertEquals(
+            OemBrandFamily.TRANSSION,
+            BatteryAndAutoStartHelper.detectOemBrand(manufacturer = "INFINIX", brand = "Infinix"),
+        )
+        assertEquals(
+            OemBrandFamily.STOCK_OTHER,
+            BatteryAndAutoStartHelper.detectOemBrand(manufacturer = "Google", brand = "Pixel"),
+        )
+
+        assertEquals(
+            "Xiaomi / Redmi / POCO",
+            BatteryAndAutoStartHelper.oemDisplayName(OemBrandFamily.XIAOMI),
+        )
+        assertTrue(
+            BatteryAndAutoStartHelper.candidateAutoStartComponents(OemBrandFamily.XIAOMI)
+                .any { it.first == "com.miui.securitycenter" },
+        )
+        assertTrue(
+            BatteryAndAutoStartHelper.candidateAutoStartComponents(OemBrandFamily.OPPO_REALME)
+                .any { it.first == "com.coloros.safecenter" },
+        )
+        assertTrue(
+            BatteryAndAutoStartHelper.candidateAutoStartComponents(OemBrandFamily.STOCK_OTHER).isEmpty(),
+        )
     }
 }

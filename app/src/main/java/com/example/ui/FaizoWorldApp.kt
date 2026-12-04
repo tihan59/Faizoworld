@@ -19,6 +19,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +37,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Home
@@ -41,7 +48,12 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -51,6 +63,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -84,6 +97,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -113,7 +127,11 @@ import com.example.data.model.Conversation
 import com.example.data.model.ThemeMode
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.data.notifications.BatteryAndAutoStartHelper
+import com.example.data.notifications.FaizoBackgroundAlertService
+import com.example.data.notifications.FaizoBackgroundSyncJobService
 import com.example.data.notifications.FaizoNotificationHelper
+import com.example.data.notifications.InAppMessageBanner
 import com.example.data.notifications.ScheduledMessagesStore
 import com.example.data.repository.AiChatHelperRepository
 import com.example.data.repository.FaizoRepository
@@ -163,6 +181,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 const val ROUTE_HOME = "home"
 const val ROUTE_CHATS = "chats"
@@ -235,6 +254,22 @@ internal fun shouldPlayInAppMessageSound(
     return true
 }
 
+internal fun shouldPostSilentOsNotification(
+    quietFocusEnabled: Boolean,
+    isInActiveCall: Boolean,
+): Boolean = quietFocusEnabled || isInActiveCall
+
+internal fun shouldManuallyPlayInAppTone(
+    isAppForeground: Boolean,
+    shouldPlaySound: Boolean,
+    isInActiveCall: Boolean,
+    didShowOsNotification: Boolean,
+    isOsChannelAudible: Boolean,
+): Boolean {
+    if (!isAppForeground || !shouldPlaySound || isInActiveCall) return false
+    return !didShowOsNotification || !isOsChannelAudible
+}
+
 @Composable
 fun FaizoWorldApp(
     auth: FirebaseAuth? = null,
@@ -258,6 +293,10 @@ fun FaizoWorldApp(
     val appLockEnabled by themePrefs.appLockEnabled.collectAsStateWithLifecycle(initialValue = false)
     val screenshotProtectionEnabled by themePrefs.screenshotProtectionEnabled.collectAsStateWithLifecycle(initialValue = false)
     val shakeToHideEnabled by themePrefs.shakeToHideEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val instantBackgroundAlertsEnabled by themePrefs.instantBackgroundAlertsEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val batteryOptimizationPrompted by themePrefs.batteryOptimizationPrompted.collectAsStateWithLifecycle(initialValue = null)
+    val autoStartSetupCompleted by themePrefs.autoStartSetupCompleted.collectAsStateWithLifecycle(initialValue = null)
+    val autoStartPromptDismissed by themePrefs.autoStartPromptDismissed.collectAsStateWithLifecycle(initialValue = null)
     val lockedConversationIds by themePrefs.lockedConversationIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val chatLockPinHash by themePrefs.chatLockPinHash.collectAsStateWithLifecycle(initialValue = null)
     var biometricStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -289,9 +328,13 @@ fun FaizoWorldApp(
     LaunchedEffect(currentUser) {
         if (currentUser != null) {
             hadAuthenticatedSession = true
-        } else if (hadAuthenticatedSession) {
-            loginVm.resetSessionUi()
-            hadAuthenticatedSession = false
+        } else {
+            FaizoBackgroundAlertService.stop(context.applicationContext)
+            FaizoBackgroundSyncJobService.cancel(context.applicationContext)
+            if (hadAuthenticatedSession) {
+                loginVm.resetSessionUi()
+                hadAuthenticatedSession = false
+            }
         }
     }
 
@@ -382,6 +425,11 @@ fun FaizoWorldApp(
                             appLockEnabled = appLockEnabled,
                             screenshotProtectionEnabled = screenshotProtectionEnabled,
                             shakeToHideEnabled = shakeToHideEnabled,
+                            instantBackgroundAlertsEnabled = instantBackgroundAlertsEnabled,
+                            isUiReadyForPrompts = !showSplash && (!appLockEnabled || isBiometricUnlocked),
+                            batteryOptimizationPrompted = batteryOptimizationPrompted,
+                            autoStartSetupCompleted = autoStartSetupCompleted,
+                            autoStartPromptDismissed = autoStartPromptDismissed,
                             lockedConversationIds = lockedConversationIds,
                             chatLockPinHash = chatLockPinHash,
                             biometricStatusMessage = biometricStatusMessage,
@@ -432,6 +480,18 @@ fun FaizoWorldApp(
                             onToggleShakeToHide = { enabled ->
                                 scope.launch { themePrefs.setShakeToHideEnabled(enabled) }
                             },
+                            onToggleInstantBackgroundAlerts = { enabled ->
+                                scope.launch { themePrefs.setInstantBackgroundAlertsEnabled(enabled) }
+                            },
+                            onMarkBatteryOptimizationPrompted = { prompted ->
+                                scope.launch { themePrefs.setBatteryOptimizationPrompted(prompted) }
+                            },
+                            onMarkAutoStartSetupCompleted = { completed ->
+                                scope.launch { themePrefs.setAutoStartSetupCompleted(completed) }
+                            },
+                            onMarkAutoStartPromptDismissed = { dismissed ->
+                                scope.launch { themePrefs.setAutoStartPromptDismissed(dismissed) }
+                            },
                             onToggleConversationLock = { convId, locked ->
                                 scope.launch { themePrefs.setConversationLocked(convId, locked) }
                             },
@@ -472,6 +532,11 @@ private fun AuthenticatedSessionHost(
     appLockEnabled: Boolean,
     screenshotProtectionEnabled: Boolean,
     shakeToHideEnabled: Boolean,
+    instantBackgroundAlertsEnabled: Boolean,
+    isUiReadyForPrompts: Boolean,
+    batteryOptimizationPrompted: Boolean?,
+    autoStartSetupCompleted: Boolean?,
+    autoStartPromptDismissed: Boolean?,
     lockedConversationIds: Set<String>,
     chatLockPinHash: String?,
     biometricStatusMessage: String?,
@@ -488,6 +553,10 @@ private fun AuthenticatedSessionHost(
     onToggleAppLock: (Boolean) -> Unit,
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onToggleShakeToHide: (Boolean) -> Unit,
+    onToggleInstantBackgroundAlerts: (Boolean) -> Unit,
+    onMarkBatteryOptimizationPrompted: (Boolean) -> Unit,
+    onMarkAutoStartSetupCompleted: (Boolean) -> Unit,
+    onMarkAutoStartPromptDismissed: (Boolean) -> Unit,
     onToggleConversationLock: (String, Boolean) -> Unit,
     onSaveChatLockPin: (String) -> Unit,
     onDismissBiometricStatus: () -> Unit,
@@ -589,14 +658,13 @@ private fun AuthenticatedSessionHost(
     }
 
     LaunchedEffect(currentUserId) {
-        runCatching {
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-                if (!token.isNullOrBlank()) {
-                    scope.launch {
-                        presenceRepo.upsertDeviceToken(token)
-                    }
-                }
+        for (attempt in 0 until 4) {
+            val token = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
+            if (!token.isNullOrBlank()) {
+                val saved = presenceRepo.upsertDeviceToken(token)
+                if (saved.isSuccess) break
             }
+            delay(2_500L * (attempt + 1))
         }
     }
 
@@ -666,6 +734,11 @@ private fun AuthenticatedSessionHost(
                     appLockEnabled = appLockEnabled,
                     screenshotProtectionEnabled = screenshotProtectionEnabled,
                     shakeToHideEnabled = shakeToHideEnabled,
+                    instantBackgroundAlertsEnabled = instantBackgroundAlertsEnabled,
+                    isUiReadyForPrompts = isUiReadyForPrompts,
+                    batteryOptimizationPrompted = batteryOptimizationPrompted,
+                    autoStartSetupCompleted = autoStartSetupCompleted,
+                    autoStartPromptDismissed = autoStartPromptDismissed,
                     lockedConversationIds = lockedConversationIds,
                     chatLockPinHash = chatLockPinHash,
                     biometricStatusMessage = biometricStatusMessage,
@@ -682,6 +755,10 @@ private fun AuthenticatedSessionHost(
                     onToggleAppLock = onToggleAppLock,
                     onToggleScreenshotProtection = onToggleScreenshotProtection,
                     onToggleShakeToHide = onToggleShakeToHide,
+                    onToggleInstantBackgroundAlerts = onToggleInstantBackgroundAlerts,
+                    onMarkBatteryOptimizationPrompted = onMarkBatteryOptimizationPrompted,
+                    onMarkAutoStartSetupCompleted = onMarkAutoStartSetupCompleted,
+                    onMarkAutoStartPromptDismissed = onMarkAutoStartPromptDismissed,
                     onToggleConversationLock = onToggleConversationLock,
                     onSaveChatLockPin = onSaveChatLockPin,
                     onDismissBiometricStatus = onDismissBiometricStatus,
@@ -749,6 +826,11 @@ private fun MainShell(
     appLockEnabled: Boolean,
     screenshotProtectionEnabled: Boolean,
     shakeToHideEnabled: Boolean,
+    instantBackgroundAlertsEnabled: Boolean,
+    isUiReadyForPrompts: Boolean,
+    batteryOptimizationPrompted: Boolean?,
+    autoStartSetupCompleted: Boolean?,
+    autoStartPromptDismissed: Boolean?,
     lockedConversationIds: Set<String>,
     chatLockPinHash: String?,
     biometricStatusMessage: String?,
@@ -765,6 +847,10 @@ private fun MainShell(
     onToggleAppLock: (Boolean) -> Unit,
     onToggleScreenshotProtection: (Boolean) -> Unit,
     onToggleShakeToHide: (Boolean) -> Unit,
+    onToggleInstantBackgroundAlerts: (Boolean) -> Unit,
+    onMarkBatteryOptimizationPrompted: (Boolean) -> Unit,
+    onMarkAutoStartSetupCompleted: (Boolean) -> Unit,
+    onMarkAutoStartPromptDismissed: (Boolean) -> Unit,
     onToggleConversationLock: (String, Boolean) -> Unit,
     onSaveChatLockPin: (String) -> Unit,
     onDismissBiometricStatus: () -> Unit,
@@ -964,6 +1050,12 @@ private fun MainShell(
     var messageChannelAudible by remember {
         mutableStateOf(FaizoNotificationHelper.isMessageChannelAudible(context))
     }
+    var messageChannelHeadsUpEnabled by remember {
+        mutableStateOf(FaizoNotificationHelper.isMessageChannelHeadsUpEnabled(context))
+    }
+    var batteryOptimizationIgnored by remember {
+        mutableStateOf(FaizoNotificationHelper.isIgnoringBatteryOptimizations(context))
+    }
     val checkFullScreenIntentAllowed: () -> Boolean = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
@@ -975,6 +1067,23 @@ private fun MainShell(
         mutableStateOf(checkFullScreenIntentAllowed())
     }
     var hasPromptedNotifications by rememberSaveable { mutableStateOf(false) }
+    var notificationPromptSettled by rememberSaveable {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                FaizoNotificationHelper.hasNotificationPermission(context),
+        )
+    }
+    val oemBrandFamily = remember { BatteryAndAutoStartHelper.detectOemBrand() }
+    val hasAutoStartSettings = remember(context) {
+        BatteryAndAutoStartHelper.hasOemAutoStartOrBatteryControls(context)
+    }
+    val oemBrandLabel = remember(oemBrandFamily, appLanguage) {
+        BatteryAndAutoStartHelper.oemDisplayName(
+            brandFamily = oemBrandFamily,
+            isBangla = appLanguage == AppLanguage.BANGLA,
+        )
+    }
+    var showBackgroundSetupDialog by rememberSaveable { mutableStateOf(false) }
     var isAppForeground by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
@@ -983,6 +1092,25 @@ private fun MainShell(
     ) {
         notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
         messageChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context)
+        messageChannelHeadsUpEnabled = FaizoNotificationHelper.isMessageChannelHeadsUpEnabled(context)
+        notificationPromptSettled = true
+    }
+
+    val batteryOptimizationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        batteryOptimizationIgnored = FaizoNotificationHelper.isIgnoringBatteryOptimizations(context)
+        if (hasAutoStartSettings && autoStartSetupCompleted == false && autoStartPromptDismissed == false) {
+            showBackgroundSetupDialog = true
+        }
+    }
+
+    val autoStartSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        batteryOptimizationIgnored = FaizoNotificationHelper.isIgnoringBatteryOptimizations(context)
+        onMarkAutoStartSetupCompleted(true)
+        onMarkAutoStartPromptDismissed(true)
     }
 
     val requestNotificationsOrOpenSettings: () -> Unit = {
@@ -1024,17 +1152,84 @@ private fun MainShell(
         }
     }
 
+    val openBatteryOptimizationSettings: () -> Unit = {
+        val directIntent = BatteryAndAutoStartHelper.resolveDirectBatteryWhitelistIntent(context)
+        val targetIntent = directIntent ?: BatteryAndAutoStartHelper.buildBatterySettingsFallbackIntent(context)
+        runCatching {
+            batteryOptimizationLauncher.launch(targetIntent)
+        }.onFailure {
+            val fallback = BatteryAndAutoStartHelper.buildBatterySettingsFallbackIntent(context)
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
+    val openAutoStartSettings: () -> Unit = {
+        val targetIntent = BatteryAndAutoStartHelper.buildAutoStartOrAppInfoIntent(context)
+        runCatching {
+            autoStartSettingsLauncher.launch(targetIntent)
+        }.onFailure {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
     LaunchedEffect(Unit) {
         FaizoNotificationHelper.ensureChannels(context.applicationContext)
         notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
         messageChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context)
+        messageChannelHeadsUpEnabled = FaizoNotificationHelper.isMessageChannelHeadsUpEnabled(context)
+        batteryOptimizationIgnored = FaizoNotificationHelper.isIgnoringBatteryOptimizations(context)
         fullScreenIntentAllowed = checkFullScreenIntentAllowed()
+    }
+
+    LaunchedEffect(isUiReadyForPrompts) {
+        if (!isUiReadyForPrompts) return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !notificationsEnabled &&
+            !FaizoNotificationHelper.hasNotificationPermission(context) &&
             !hasPromptedNotifications
         ) {
             hasPromptedNotifications = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            notificationPromptSettled = true
+        }
+    }
+
+    LaunchedEffect(
+        isUiReadyForPrompts,
+        isAppForeground,
+        notificationPromptSettled,
+        instantBackgroundAlertsEnabled,
+        batteryOptimizationPrompted,
+        autoStartSetupCompleted,
+        autoStartPromptDismissed,
+        batteryOptimizationIgnored,
+        hasAutoStartSettings,
+    ) {
+        if (!isUiReadyForPrompts ||
+            !isAppForeground ||
+            !notificationPromptSettled ||
+            !instantBackgroundAlertsEnabled
+        ) {
+            return@LaunchedEffect
+        }
+        if (batteryOptimizationPrompted == null || autoStartSetupCompleted == null || autoStartPromptDismissed == null) {
+            return@LaunchedEffect
+        }
+        delay(350L)
+        if (!batteryOptimizationIgnored && batteryOptimizationPrompted == false) {
+            onMarkBatteryOptimizationPrompted(true)
+            val directIntent = BatteryAndAutoStartHelper.resolveDirectBatteryWhitelistIntent(context)
+            if (directIntent != null) {
+                runCatching { batteryOptimizationLauncher.launch(directIntent) }
+                    .onFailure { showBackgroundSetupDialog = true }
+            } else {
+                showBackgroundSetupDialog = true
+            }
+        } else if (hasAutoStartSettings && autoStartSetupCompleted == false && autoStartPromptDismissed == false) {
+            showBackgroundSetupDialog = true
         }
     }
 
@@ -1042,6 +1237,40 @@ private fun MainShell(
         val openConvId = activeChatConversationId
         if (!openConvId.isNullOrBlank()) {
             FaizoNotificationHelper.cancelConversationNotifications(context.applicationContext, openConvId)
+        }
+    }
+
+    LaunchedEffect(
+        isAppForeground,
+        activeChatConversationId,
+        quietFocusEnabled,
+        visibleIncomingCallConversation,
+    ) {
+        FaizoNotificationHelper.updateForegroundState(
+            isForeground = isAppForeground,
+            activeConversationId = activeChatConversationId,
+            quietFocus = quietFocusEnabled,
+            inCall = visibleIncomingCallConversation != null,
+        )
+    }
+
+    LaunchedEffect(
+        uid,
+        isAppForeground,
+        notificationsEnabled,
+        instantBackgroundAlertsEnabled,
+        appLanguage,
+    ) {
+        val appCtx = context.applicationContext
+        if (notificationsEnabled) {
+            FaizoBackgroundSyncJobService.schedule(appCtx)
+        } else {
+            FaizoBackgroundSyncJobService.cancel(appCtx)
+        }
+        if (!notificationsEnabled || !instantBackgroundAlertsEnabled) {
+            FaizoBackgroundAlertService.stop(appCtx)
+        } else if (isAppForeground) {
+            FaizoBackgroundAlertService.start(appCtx, isBangla = appLanguage == AppLanguage.BANGLA)
         }
     }
 
@@ -1053,6 +1282,8 @@ private fun MainShell(
                     isAppForeground = true
                     notificationsEnabled = FaizoNotificationHelper.hasNotificationPermission(context)
                     messageChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context)
+                    messageChannelHeadsUpEnabled = FaizoNotificationHelper.isMessageChannelHeadsUpEnabled(context)
+                    batteryOptimizationIgnored = FaizoNotificationHelper.isIgnoringBatteryOptimizations(context)
                     fullScreenIntentAllowed = checkFullScreenIntentAllowed()
                 }
                 Lifecycle.Event.ON_STOP -> {
@@ -1067,19 +1298,46 @@ private fun MainShell(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var inlineAutoAcceptCall by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var inlineOpenCall by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
+
+    LaunchedEffect(activeChatConversationId) {
+        val currentOpen = activeChatConversationId
+        if (inlineAutoAcceptCall != null && inlineAutoAcceptCall?.first != currentOpen) {
+            inlineAutoAcceptCall = null
+        }
+        if (inlineOpenCall != null && inlineOpenCall?.first != currentOpen) {
+            inlineOpenCall = null
+        }
+    }
+
     // Handle deep links from notifications
-    LaunchedEffect(deepLinkConversationId, deepLinkAutoAcceptCallId, deepLinkOpenCallId, deepLinkOpenCallSeq) {
+    LaunchedEffect(deepLinkConversationId, deepLinkAutoAcceptCallId, deepLinkOpenCallId, deepLinkOpenCallSeq, activeChatConversationId) {
         val targetId = deepLinkConversationId
         if (!targetId.isNullOrBlank()) {
-            navController.navigate(
-                chatDetailRoute(
-                    conversationId = targetId,
-                    autoAcceptCallId = deepLinkAutoAcceptCallId,
-                    openCallId = deepLinkOpenCallId,
-                    openCallSeq = deepLinkOpenCallSeq,
-                )
-            ) {
-                launchSingleTop = true
+            if (activeChatConversationId == targetId) {
+                if (!deepLinkAutoAcceptCallId.isNullOrBlank()) {
+                    inlineAutoAcceptCall = targetId to deepLinkAutoAcceptCallId
+                }
+                if (!deepLinkOpenCallId.isNullOrBlank()) {
+                    inlineOpenCall = Triple(targetId, deepLinkOpenCallId, deepLinkOpenCallSeq)
+                }
+            } else {
+                inlineAutoAcceptCall = null
+                inlineOpenCall = null
+                navController.navigate(
+                    chatDetailRoute(
+                        conversationId = targetId,
+                        autoAcceptCallId = deepLinkAutoAcceptCallId,
+                        openCallId = deepLinkOpenCallId,
+                        openCallSeq = deepLinkOpenCallSeq,
+                    )
+                ) {
+                    if (activeChatConversationId != null) {
+                        popUpTo(ROUTE_CHAT_DETAIL) { inclusive = true }
+                    }
+                    launchSingleTop = true
+                }
             }
             onDeepLinkConsumed()
         }
@@ -1452,6 +1710,12 @@ private fun MainShell(
                             appLanguage = appLanguage,
                             notificationsEnabled = notificationsEnabled,
                             messageChannelAudible = messageChannelAudible,
+                            messageChannelHeadsUpEnabled = messageChannelHeadsUpEnabled,
+                            batteryOptimizationIgnored = batteryOptimizationIgnored,
+                            instantBackgroundAlertsEnabled = instantBackgroundAlertsEnabled,
+                            hasAutoStartSettings = hasAutoStartSettings,
+                            autoStartSetupCompleted = autoStartSetupCompleted == true,
+                            oemBrandLabel = oemBrandLabel,
                             fullScreenIntentAllowed = fullScreenIntentAllowed,
                             appLockEnabled = appLockEnabled,
                             screenshotProtectionEnabled = screenshotProtectionEnabled,
@@ -1467,20 +1731,25 @@ private fun MainShell(
                             onRequestNotificationPermission = requestNotificationsOrOpenSettings,
                             onTestNotificationSound = {
                                 FaizoNotificationHelper.ensureChannels(context.applicationContext)
-                                FaizoNotificationHelper.playIncomingMessageTone(
-                                    context.applicationContext,
-                                    forceBypassDebounce = true,
-                                )
                                 FaizoNotificationHelper.showMessageNotification(
                                     context = context.applicationContext,
                                     conversationId = "test_sound_preview",
                                     title = "FaizoWorld",
                                     previewText = strings.testNotificationSentBody,
                                     isBangla = appLanguage == AppLanguage.BANGLA,
-                                    inAppForeground = true,
+                                    inAppForeground = false,
                                 )
+                                if (!FaizoNotificationHelper.isMessageChannelAudible(context.applicationContext)) {
+                                    FaizoNotificationHelper.playIncomingMessageTone(
+                                        context.applicationContext,
+                                        forceBypassDebounce = true,
+                                    )
+                                }
                             },
                             onRequestFullScreenIntentPermission = openFullScreenIntentSettings,
+                            onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
+                            onOpenAutoStartSettings = openAutoStartSettings,
+                            onToggleInstantBackgroundAlerts = onToggleInstantBackgroundAlerts,
                             onToggleAppLock = onToggleAppLock,
                             onToggleScreenshotProtection = onToggleScreenshotProtection,
                             onToggleShakeToHide = onToggleShakeToHide,
@@ -1565,15 +1834,22 @@ private fun MainShell(
                         val isThisChatUnlocked = !isThisChatLocked ||
                             isLockedFolderUnlocked ||
                             conversationId in unlockedLockedChatIds
+                        val matchedInlineOpen = inlineOpenCall?.takeIf { it.first == conversationId }
+                        val effectiveAutoAcceptCallId = inlineAutoAcceptCall
+                            ?.takeIf { it.first == conversationId }
+                            ?.second
+                            ?: autoAcceptCallId
+                        val effectiveOpenCallId = matchedInlineOpen?.second ?: openCallId
+                        val effectiveOpenCallSeq = matchedInlineOpen?.third ?: openCallSeq
                         ChatScreen(
                             viewModel = detailVm,
                             currentUser = currentUser,
                             getAllConversations = { chatsVm.rawConversationsList.value },
                             quietFocusEnabled = quietFocusEnabled,
                             initialHighlightMessageId = highlightMessageId,
-                            autoAcceptCallId = autoAcceptCallId,
-                            openCallId = openCallId,
-                            openCallSeq = openCallSeq,
+                            autoAcceptCallId = effectiveAutoAcceptCallId,
+                            openCallId = effectiveOpenCallId,
+                            openCallSeq = effectiveOpenCallSeq,
                             isChatLocked = isThisChatLocked,
                             isChatSessionUnlocked = isThisChatUnlocked,
                             onRequestUnlockChat = {
@@ -1593,8 +1869,25 @@ private fun MainShell(
             }
         }
 
-        // Global incoming voice / video call banner visible across Home, Chats, Profile, and other chats
+        val inAppBanner by FaizoNotificationHelper.inAppBanners.collectAsStateWithLifecycle()
         val incoming = visibleIncomingCallConversation
+        val showIncomingCallBanner = incoming != null && activeChatConversationId != incoming.id
+
+        InAppMessageBannerHost(
+            banner = if (showIncomingCallBanner) null else inAppBanner,
+            onOpen = { convId ->
+                FaizoNotificationHelper.dismissInAppBanner()
+                if (convId != "test_sound_preview" && convId != activeChatConversationId) {
+                    openConversation(convId)
+                }
+            },
+            onDismiss = { ts -> FaizoNotificationHelper.dismissInAppBanner(ts) },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding(),
+        )
+
+        // Global incoming voice / video call banner visible across Home, Chats, Profile, and other chats
         if (incoming != null && activeChatConversationId != incoming.id) {
             val isBangla = appLanguage == AppLanguage.BANGLA
             GlobalIncomingCallOverlay(
@@ -1798,6 +2091,202 @@ private fun MainShell(
             },
         )
     }
+
+    if (showBackgroundSetupDialog) {
+        BackgroundAlertSetupDialog(
+            batteryOptimizationIgnored = batteryOptimizationIgnored,
+            hasAutoStartSettings = hasAutoStartSettings,
+            oemBrandLabel = oemBrandLabel,
+            onAllowBatteryClick = openBatteryOptimizationSettings,
+            onOpenAutoStartClick = {
+                showBackgroundSetupDialog = false
+                openAutoStartSettings()
+            },
+            onDismiss = {
+                showBackgroundSetupDialog = false
+                onMarkBatteryOptimizationPrompted(true)
+                if (hasAutoStartSettings) {
+                    onMarkAutoStartPromptDismissed(true)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BackgroundAlertSetupDialog(
+    batteryOptimizationIgnored: Boolean,
+    hasAutoStartSettings: Boolean,
+    oemBrandLabel: String,
+    onAllowBatteryClick: () -> Unit,
+    onOpenAutoStartClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = rememberAppStrings()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.NotificationsActive,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        },
+        title = {
+            Text(
+                text = strings.bgSetupDialogTitle,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = strings.bgSetupDialogBody,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (batteryOptimizationIgnored) {
+                                    Icons.Rounded.CheckCircle
+                                } else {
+                                    Icons.Rounded.BatteryChargingFull
+                                },
+                                contentDescription = null,
+                                tint = if (batteryOptimizationIgnored) {
+                                    Color(0xFF10B981)
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = strings.bgSetupBatteryStepTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = if (batteryOptimizationIgnored) {
+                                strings.bgSetupBatteryAllowedLabel
+                            } else {
+                                strings.bgSetupBatteryNeededLabel
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (!batteryOptimizationIgnored) {
+                            OutlinedButton(
+                                onClick = onAllowBatteryClick,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("dialog_allow_battery_button"),
+                            ) {
+                                Text(strings.allowUnrestrictedBatteryBtn)
+                            }
+                        }
+                    }
+                }
+
+                if (hasAutoStartSettings) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "${strings.bgSetupAutoStartStepTitle} ($oemBrandLabel)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Text(
+                                text = strings.bgSetupAutoStartGuide,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = onOpenAutoStartClick,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("dialog_open_autostart_button"),
+                            ) {
+                                Text(strings.openAutoStartBtn)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!hasAutoStartSettings) {
+                Button(
+                    onClick = if (!batteryOptimizationIgnored) onAllowBatteryClick else onDismiss,
+                    modifier = Modifier.testTag("dialog_bg_setup_confirm"),
+                ) {
+                    Text(
+                        if (!batteryOptimizationIgnored) {
+                            strings.allowUnrestrictedBatteryBtn
+                        } else {
+                            strings.bgSetupDoneBtn
+                        },
+                    )
+                }
+            } else {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("dialog_bg_setup_done"),
+                ) {
+                    Text(strings.bgSetupDoneBtn)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("dialog_bg_setup_later"),
+            ) {
+                Text(strings.bgSetupLaterBtn)
+            }
+        },
+    )
 }
 
 @Composable
@@ -1935,10 +2424,13 @@ private fun ConversationNotificationWatcher(
             .collect { (loaded, rawConversations) ->
                 if (!loaded) return@collect
                 if (!hasSeededConversations) {
+                    val seedMap = mutableMapOf<String, Long>()
                     rawConversations.forEach { conv ->
                         val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
                         seenMessageTimestamps[conv.id] = ts
+                        if (ts > 0L) seedMap[conv.id] = ts
                     }
+                    FaizoNotificationHelper.recordNotifiedTimestampsBatch(context, uid, seedMap)
                     hasSeededConversations = true
                     return@collect
                 }
@@ -1955,6 +2447,7 @@ private fun ConversationNotificationWatcher(
                     val previousTime = seenMessageTimestamps[conv.id] ?: 0L
                     if (msgTime > previousTime) {
                         seenMessageTimestamps[conv.id] = msgTime
+                        FaizoNotificationHelper.recordNotifiedTimestamp(context, uid, conv.id, msgTime)
                         val isBlockedSender = userSnapshot.hasBlocked(conv.lastMessageSenderId) ||
                             (!conv.isGroup() && userSnapshot.hasBlocked(conv.directPartnerUid(uid)))
                         val shouldShowOsNotification = shouldNotifyInAppMessage(
@@ -1987,15 +2480,123 @@ private fun ConversationNotificationWatcher(
                                 title = conv.displayTitle(uid, isBangla),
                                 previewText = preview,
                                 isBangla = isBangla,
-                                inAppForeground = foreground,
+                                inAppForeground = shouldPostSilentOsNotification(quietFocus, inCall),
                                 messageTimestampMillis = msgTime,
+                                dedupKey = if (msgTime > 0L) "msg_${conv.id}_$msgTime" else null,
                             )
                         }
-                        if (foreground && shouldPlaySound && !inCall) {
+                        if (shouldManuallyPlayInAppTone(
+                                isAppForeground = foreground,
+                                shouldPlaySound = shouldPlaySound,
+                                isInActiveCall = inCall,
+                                didShowOsNotification = shouldShowOsNotification,
+                                isOsChannelAudible = FaizoNotificationHelper.isMessageChannelAudible(context),
+                            )
+                        ) {
                             FaizoNotificationHelper.playIncomingMessageTone(context)
                         }
                     }
                 }
             }
+    }
+}
+
+@Composable
+private fun InAppMessageBannerHost(
+    banner: InAppMessageBanner?,
+    onOpen: (String) -> Unit,
+    onDismiss: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = rememberAppStrings()
+    LaunchedEffect(banner?.timestampMillis) {
+        val currentTs = banner?.timestampMillis ?: return@LaunchedEffect
+        delay(4_200L)
+        onDismiss(currentTs)
+    }
+
+    AnimatedVisibility(
+        visible = banner != null,
+        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(animationSpec = tween(220)),
+        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(animationSpec = tween(180)),
+        modifier = modifier,
+    ) {
+        if (banner != null) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 10.dp,
+                tonalElevation = 4.dp,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                ),
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .clickable { onOpen(banner.conversationId) }
+                    .testTag("in_app_heads_up_banner"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = banner.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = banner.previewText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (banner.conversationId != "test_sound_preview") {
+                        TextButton(
+                            onClick = { onOpen(banner.conversationId) },
+                            modifier = Modifier.testTag("in_app_banner_open_button"),
+                        ) {
+                            Text(strings.inAppBannerOpenAction)
+                        }
+                    }
+                    IconButton(
+                        onClick = { onDismiss(banner.timestampMillis) },
+                        modifier = Modifier.testTag("in_app_banner_dismiss_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = strings.inAppBannerDismissDesc,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

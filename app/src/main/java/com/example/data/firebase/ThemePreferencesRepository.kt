@@ -27,6 +27,10 @@ class ThemePreferencesRepository(private val context: Context) {
     private val lockedChatsKey = stringSetPreferencesKey("locked_conversation_ids")
     private val chatLockPinHashKey = stringPreferencesKey("chat_lock_pin_hash")
     private val shakeToHideKey = booleanPreferencesKey("shake_to_hide_enabled")
+    private val instantBackgroundAlertsKey = booleanPreferencesKey("instant_background_alerts_enabled")
+    private val batteryOptimizationPromptedKey = booleanPreferencesKey("battery_optimization_prompted")
+    private val autoStartSetupCompletedKey = booleanPreferencesKey("autostart_setup_completed")
+    private val autoStartPromptDismissedKey = booleanPreferencesKey("autostart_prompt_dismissed")
 
     val themeMode: Flow<ThemeMode> = context.themeDataStore.data.map { prefs ->
         val raw = prefs[themeKey]
@@ -64,6 +68,22 @@ class ThemePreferencesRepository(private val context: Context) {
 
     val shakeToHideEnabled: Flow<Boolean> = context.themeDataStore.data.map { prefs ->
         prefs[shakeToHideKey] ?: false
+    }
+
+    val instantBackgroundAlertsEnabled: Flow<Boolean> = context.themeDataStore.data.map { prefs ->
+        prefs[instantBackgroundAlertsKey] ?: true
+    }
+
+    val batteryOptimizationPrompted: Flow<Boolean> = context.themeDataStore.data.map { prefs ->
+        prefs[batteryOptimizationPromptedKey] ?: false
+    }
+
+    val autoStartSetupCompleted: Flow<Boolean> = context.themeDataStore.data.map { prefs ->
+        prefs[autoStartSetupCompletedKey] ?: false
+    }
+
+    val autoStartPromptDismissed: Flow<Boolean> = context.themeDataStore.data.map { prefs ->
+        prefs[autoStartPromptDismissedKey] ?: false
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -122,6 +142,30 @@ class ThemePreferencesRepository(private val context: Context) {
     suspend fun setShakeToHideEnabled(enabled: Boolean) {
         context.themeDataStore.edit { prefs ->
             prefs[shakeToHideKey] = enabled
+        }
+    }
+
+    suspend fun setInstantBackgroundAlertsEnabled(enabled: Boolean) {
+        context.themeDataStore.edit { prefs ->
+            prefs[instantBackgroundAlertsKey] = enabled
+        }
+    }
+
+    suspend fun setBatteryOptimizationPrompted(prompted: Boolean) {
+        context.themeDataStore.edit { prefs ->
+            prefs[batteryOptimizationPromptedKey] = prompted
+        }
+    }
+
+    suspend fun setAutoStartSetupCompleted(completed: Boolean) {
+        context.themeDataStore.edit { prefs ->
+            prefs[autoStartSetupCompletedKey] = completed
+        }
+    }
+
+    suspend fun setAutoStartPromptDismissed(dismissed: Boolean) {
+        context.themeDataStore.edit { prefs ->
+            prefs[autoStartPromptDismissedKey] = dismissed
         }
     }
 

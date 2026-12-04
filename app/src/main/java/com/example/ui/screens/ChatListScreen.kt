@@ -226,7 +226,7 @@ fun ChatListScreen(
     LaunchedEffect(Unit) {
         while (true) {
             nowMillis = System.currentTimeMillis()
-            delay(15_000L)
+            delay(60_000L)
         }
     }
 

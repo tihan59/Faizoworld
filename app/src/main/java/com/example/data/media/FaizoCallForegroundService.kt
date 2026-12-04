@@ -45,11 +45,6 @@ class FaizoCallForegroundService : Service() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasMic) {
-            stopForegroundAndSelf()
-            return START_NOT_STICKY
-        }
-
         val hasCamera = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA,
@@ -130,6 +125,20 @@ class FaizoCallForegroundService : Service() {
             .addAction(0, endLabel, endPendingIntent)
             .build()
 
+        if (!hasMic) {
+            // If system started us via startForegroundService, try a safe non-mic startForeground before stopping
+            runCatching {
+                val safeType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
+                } else {
+                    0
+                }
+                ServiceCompat.startForeground(this, ONGOING_CALL_NOTIFICATION_ID, notification, safeType)
+            }
+            stopForegroundAndSelf()
+            return START_NOT_STICKY
+        }
+
         val fgsType = resolveForegroundServiceType(
             sdkInt = Build.VERSION.SDK_INT,
             isVideo = isVideo,
@@ -138,7 +147,8 @@ class FaizoCallForegroundService : Service() {
 
         try {
             ServiceCompat.startForeground(this, ONGOING_CALL_NOTIFICATION_ID, notification, fgsType)
-        } catch (se: SecurityException) {
+            isServiceActive = true
+        } catch (t: Throwable) {
             val micOnlyType = resolveForegroundServiceType(
                 sdkInt = Build.VERSION.SDK_INT,
                 isVideo = false,
@@ -147,38 +157,38 @@ class FaizoCallForegroundService : Service() {
             if (fgsType != micOnlyType) {
                 try {
                     ServiceCompat.startForeground(this, ONGOING_CALL_NOTIFICATION_ID, notification, micOnlyType)
-                } catch (fallbackEx: Exception) {
+                    isServiceActive = true
+                } catch (fallbackEx: Throwable) {
                     Log.w(CALL_FGS_TAG, "Unable to enter microphone foreground call service", fallbackEx)
-                    stopSelf()
+                    stopForegroundAndSelf()
                 }
             } else {
-                Log.w(CALL_FGS_TAG, "Unable to enter foreground call service", se)
-                stopSelf()
+                Log.w(CALL_FGS_TAG, "Unable to enter foreground call service", t)
+                stopForegroundAndSelf()
             }
-        } catch (e: Exception) {
-            Log.w(CALL_FGS_TAG, "Unable to enter foreground call service", e)
-            stopSelf()
         }
 
         return START_NOT_STICKY
     }
 
     private fun stopForegroundAndSelf() {
+        isServiceActive = false
         activeCallId = null
         connectedSinceMillis = 0L
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
-        stopSelf()
+        runCatching { stopSelf() }
     }
 
     override fun onDestroy() {
+        isServiceActive = false
         activeCallId = null
         connectedSinceMillis = 0L
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         super.onDestroy()
     }
@@ -192,6 +202,9 @@ class FaizoCallForegroundService : Service() {
         private const val EXTRA_IS_VIDEO = "extra_fgs_is_video"
         private const val EXTRA_IS_CONNECTED = "extra_fgs_is_connected"
         private const val EXTRA_IS_BANGLA = "extra_fgs_is_bangla"
+
+        @Volatile
+        private var isServiceActive = false
 
         internal fun resolveForegroundServiceType(
             sdkInt: Int,
@@ -232,17 +245,21 @@ class FaizoCallForegroundService : Service() {
                 putExtra(EXTRA_IS_BANGLA, isBangla)
             }
             try {
+                isServiceActive = true
                 ContextCompat.startForegroundService(appCtx, intent)
-            } catch (e: Exception) {
-                Log.w(CALL_FGS_TAG, "Could not start call foreground service", e)
+            } catch (t: Throwable) {
+                isServiceActive = false
+                Log.w(CALL_FGS_TAG, "Could not start call foreground service", t)
             }
         }
 
         fun stop(context: Context) {
+            if (!isServiceActive) return
+            isServiceActive = false
             val appCtx = context.applicationContext
             try {
                 appCtx.stopService(Intent(appCtx, FaizoCallForegroundService::class.java))
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
