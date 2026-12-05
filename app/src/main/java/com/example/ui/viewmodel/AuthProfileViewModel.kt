@@ -150,6 +150,7 @@ class AuthProfileViewModel(
         currentEmail: String = userEmail,
         onComplete: () -> Unit,
     ) {
+        if (_isSavingProfile.value) return
         viewModelScope.launch {
             _isSavingProfile.value = true
             _profileEditMessage.value = null
@@ -229,6 +230,7 @@ class AuthProfileViewModel(
         currentUser: UserProfile,
         bio: String?,
         showOnlineStatus: Boolean,
+        successMessage: String? = null,
         onComplete: () -> Unit = {},
     ) {
         if (_isSavingProfile.value) return
@@ -242,6 +244,9 @@ class AuthProfileViewModel(
             )
             _isSavingProfile.value = false
             result.onSuccess {
+                if (!successMessage.isNullOrBlank()) {
+                    _profileEditMessage.value = successMessage
+                }
                 onComplete()
             }.onFailure { err ->
                 _profileEditMessage.value = friendlyFirestoreMessage(err, "Could not update profile settings.")

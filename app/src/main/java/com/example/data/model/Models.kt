@@ -3,6 +3,7 @@ package com.example.data.model
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
@@ -157,6 +158,7 @@ data class Conversation(
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val isPendingSync: Boolean = false,
 ) {
     fun isGroup(): Boolean = type == "group"
 
@@ -312,6 +314,7 @@ data class ChatMessage(
     val countdownTargetMillis: Long? = null,
     val countdownEmoji: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @get:Exclude val isPendingSync: Boolean = false,
 ) {
     fun resolvedType(): MessageType = MessageType.fromRaw(messageType)
 

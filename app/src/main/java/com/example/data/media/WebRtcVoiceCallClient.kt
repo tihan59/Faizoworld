@@ -446,6 +446,9 @@ class WebRtcVoiceCallClient(context: Context) {
         }
 
         for (enumerator in enumerators) {
+            var capturer: CameraVideoCapturer? = null
+            var textureHelper: SurfaceTextureHelper? = null
+            var source: VideoSource? = null
             try {
                 val deviceNames = enumerator.deviceNames ?: continue
                 val frontName = deviceNames.firstOrNull { runCatching { enumerator.isFrontFacing(it) }.getOrDefault(false) }
@@ -457,13 +460,13 @@ class WebRtcVoiceCallClient(context: Context) {
                     .orEmpty()
                 val (captureWidth, captureHeight, captureFps) = selectPreferredCaptureFormat(supportedFormats)
 
-                val capturer = enumerator.createCapturer(chosenName, eventsHandler) ?: continue
-                val textureHelper = SurfaceTextureHelper.create("FaizoVideoThread", currentEgl.eglBaseContext)
+                capturer = enumerator.createCapturer(chosenName, eventsHandler) ?: continue
+                textureHelper = SurfaceTextureHelper.create("FaizoVideoThread", currentEgl.eglBaseContext)
                 if (textureHelper == null) {
                     runCatching { capturer.dispose() }
                     continue
                 }
-                val source = pcf.createVideoSource(capturer.isScreencast)
+                source = pcf.createVideoSource(capturer.isScreencast)
                 capturer.initialize(textureHelper, appContext, source.capturerObserver)
 
                 var chosenFormat = Triple(captureWidth, captureHeight, captureFps)
@@ -501,6 +504,10 @@ class WebRtcVoiceCallClient(context: Context) {
                 pc.addTrack(track, listOf("faizo_voice_stream"))
                 return true
             } catch (t: Throwable) {
+                runCatching { capturer?.stopCapture() }
+                runCatching { capturer?.dispose() }
+                runCatching { source?.dispose() }
+                runCatching { textureHelper?.dispose() }
                 Log.w(WEBRTC_TAG, "Camera enumerator ${enumerator::class.simpleName} failed, trying fallback", t)
             }
         }

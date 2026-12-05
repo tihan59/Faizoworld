@@ -60,6 +60,7 @@ import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.resume
 import kotlin.math.max
 
@@ -140,7 +141,7 @@ class NearbyWalkieMeshManager(context: Context) {
 
     private var localAdvertisingName: String = "FaizoWorld Peer"
     private var pttJob: Job? = null
-    private var pttOutputStreams = mutableListOf<PipedOutputStream>()
+    private val pttOutputStreams = CopyOnWriteArrayList<PipedOutputStream>()
     private var torchJob: Job? = null
     private val activeAudioStreamJobs = ConcurrentHashMap<Long, Job>()
     private val incomingFileMetaMap = ConcurrentHashMap<Long, IncomingFileDropMeta>()
@@ -549,7 +550,8 @@ class NearbyWalkieMeshManager(context: Context) {
             recorder.release()
             return
         }
-        pttOutputStreams = outStreams
+        pttOutputStreams.clear()
+        pttOutputStreams.addAll(outStreams)
         _isTalkingPtt.value = true
 
         pttJob = scope.launch(Dispatchers.IO) {
@@ -559,7 +561,7 @@ class NearbyWalkieMeshManager(context: Context) {
                 while (isActive && _isTalkingPtt.value) {
                     val read = recorder.read(buffer, 0, buffer.size)
                     if (read > 0) {
-                        outStreams.forEach { stream ->
+                        pttOutputStreams.forEach { stream ->
                             runCatching {
                                 stream.write(buffer, 0, read)
                                 stream.flush()
@@ -579,8 +581,9 @@ class NearbyWalkieMeshManager(context: Context) {
         _isTalkingPtt.value = false
         pttJob?.cancel()
         pttJob = null
-        pttOutputStreams.forEach { runCatching { it.close() } }
+        val snapshot = pttOutputStreams.toList()
         pttOutputStreams.clear()
+        snapshot.forEach { runCatching { it.close() } }
     }
 
     fun toggleTorchStrobe() {
@@ -991,21 +994,43 @@ class NearbyWalkieMeshManager(context: Context) {
             val raw = appContext.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream)
             } ?: return null
-            val maxDim = max(raw.width, raw.height).coerceAtLeast(1)
-            val scaled = if (maxDim > 720) {
-                val ratio = 720f / maxDim.toFloat()
-                Bitmap.createScaledBitmap(
-                    raw,
-                    (raw.width * ratio).toInt().coerceAtLeast(1),
-                    (raw.height * ratio).toInt().coerceAtLeast(1),
-                    true,
-                )
-            } else {
-                raw
+            try {
+                val maxTargets = intArrayOf(640, 480, 360, 260)
+                val qualities = intArrayOf(68, 52, 38, 26)
+                var bestBytes: ByteArray? = null
+                for (dimLimit in maxTargets) {
+                    val maxDim = max(raw.width, raw.height).coerceAtLeast(1)
+                    val scaled = if (maxDim > dimLimit) {
+                        val ratio = dimLimit.toFloat() / maxDim.toFloat()
+                        Bitmap.createScaledBitmap(
+                            raw,
+                            (raw.width * ratio).toInt().coerceAtLeast(1),
+                            (raw.height * ratio).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else {
+                        raw
+                    }
+                    try {
+                        for (quality in qualities) {
+                            val out = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                            val candidate = out.toByteArray()
+                            bestBytes = candidate
+                            if (candidate.size <= MAX_NEARBY_PHOTO_BYTES) {
+                                return candidate
+                            }
+                        }
+                    } finally {
+                        if (scaled !== raw) {
+                            scaled.recycle()
+                        }
+                    }
+                }
+                bestBytes?.takeIf { it.size <= MAX_NEARBY_BYTES_PAYLOAD }
+            } finally {
+                raw.recycle()
             }
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
-            out.toByteArray()
         }.getOrNull()
     }
 
@@ -1026,6 +1051,8 @@ class NearbyWalkieMeshManager(context: Context) {
         private const val PHOTO_MAGIC = "IMG1"
         private const val FILE_META_MAGIC = "FMETA"
         private const val WALKIE_SAMPLE_RATE = 16000
+        private const val MAX_NEARBY_PHOTO_BYTES = 28_000
+        private const val MAX_NEARBY_BYTES_PAYLOAD = 32_000
 
         fun requiredRuntimePermissions(): Array<String> {
             return when {

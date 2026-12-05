@@ -118,6 +118,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.firebase.authStateFlow
 import com.example.data.media.NetworkConnectivityObserver
@@ -173,7 +174,6 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -590,11 +590,7 @@ private fun AuthenticatedSessionHost(
     val profileMessage by authProfileVm.profileEditMessage.collectAsStateWithLifecycle()
 
     val presenceRepo = remember(currentUserId, context) {
-        FaizoRepository(
-            FirebaseFirestore.getInstance(
-                context.applicationContext.getString(R.string.firestore_database_id)
-            )
-        )
+        FaizoRepository(FirestoreProvider.getInstance(context.applicationContext))
     }
 
     val showOnlineStatus = (profileState as? UiState.Success)?.data?.showOnlineStatus ?: true
@@ -789,6 +785,7 @@ private fun AuthenticatedSessionHost(
                             currentUser = profile,
                             bio = bio,
                             showOnlineStatus = profile.showOnlineStatus,
+                            successMessage = "Profile updated successfully.",
                             onComplete = onDone,
                         )
                     },
@@ -1240,17 +1237,20 @@ private fun MainShell(
         }
     }
 
+    val isCallServiceRunning by com.example.data.media.FaizoCallForegroundService.isCallServiceRunning.collectAsStateWithLifecycle()
+    val isInActiveCall = visibleIncomingCallConversation != null || isCallServiceRunning
+
     LaunchedEffect(
         isAppForeground,
         activeChatConversationId,
         quietFocusEnabled,
-        visibleIncomingCallConversation,
+        isInActiveCall,
     ) {
         FaizoNotificationHelper.updateForegroundState(
             isForeground = isAppForeground,
             activeConversationId = activeChatConversationId,
             quietFocus = quietFocusEnabled,
-            inCall = visibleIncomingCallConversation != null,
+            inCall = isInActiveCall,
         )
     }
 
@@ -1400,7 +1400,7 @@ private fun MainShell(
         activeChatConversationId = activeChatConversationId,
         isAppForeground = isAppForeground,
         quietFocusEnabled = quietFocusEnabled,
-        isInActiveCall = visibleIncomingCallConversation != null,
+        isInActiveCall = isInActiveCall,
         appLanguage = appLanguage,
     )
 
@@ -1410,14 +1410,23 @@ private fun MainShell(
             if (Firebase.auth.currentUser?.uid == uid) {
                 val due = ScheduledMessagesStore.dueItemsForUser(context.applicationContext, uid)
                 due.forEach { item ->
-                    val sent = repository.sendScheduledMessage(
-                        conversationId = item.conversationId,
-                        senderName = item.senderName,
-                        rawText = item.text,
-                        clientMessageId = "sched_${item.id}",
-                    )
-                    if (sent.isSuccess) {
-                        ScheduledMessagesStore.remove(context.applicationContext, uid, item.id)
+                    val claimed = ScheduledMessagesStore.tryClaimInFlight(
+                        context = context.applicationContext,
+                        userId = uid,
+                        itemId = item.id,
+                    ) ?: return@forEach
+                    try {
+                        val sent = repository.sendScheduledMessage(
+                            conversationId = claimed.conversationId,
+                            senderName = claimed.senderName,
+                            rawText = claimed.text,
+                            clientMessageId = "sched_${claimed.id}",
+                        )
+                        if (sent.isSuccess) {
+                            ScheduledMessagesStore.remove(context.applicationContext, uid, claimed.id)
+                        }
+                    } finally {
+                        ScheduledMessagesStore.releaseInFlight(claimed.id)
                     }
                 }
             }

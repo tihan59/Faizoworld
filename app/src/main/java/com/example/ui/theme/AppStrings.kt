@@ -191,6 +191,9 @@ interface AppStrings {
     val connectionIssue: String
     val connectionFailedNetwork: String
     val minimizeCallDesc: String
+    val leaveDuringCallTitle: String
+    val leaveDuringCallBody: String
+    val endAndLeaveBtn: String
     val muteLabel: String
     val unmuteLabel: String
     val endLabel: String
@@ -211,6 +214,7 @@ interface AppStrings {
     val noForwardTargets: String
     val seenDesc: String
     val sentDesc: String
+    val queuedOfflineDesc: String
     val blockUserAction: String
     val unblockUserAction: String
     val blockConfirmTitle: String
@@ -926,6 +930,9 @@ private object EnglishAppStrings : AppStrings {
     override val connectionIssue = "Connection issue"
     override val connectionFailedNetwork = "Connection failed — check network"
     override val minimizeCallDesc = "Minimize call"
+    override val leaveDuringCallTitle = "End Active Call?"
+    override val leaveDuringCallBody = "Leaving this chat will end your active call."
+    override val endAndLeaveBtn = "End Call & Leave"
     override val muteLabel = "Mute"
     override val unmuteLabel = "Unmute"
     override val endLabel = "End"
@@ -946,6 +953,7 @@ private object EnglishAppStrings : AppStrings {
     override val noForwardTargets = "No other conversations available yet."
     override val seenDesc = "Seen"
     override val sentDesc = "Sent"
+    override val queuedOfflineDesc = "Queued offline — will send automatically"
     override val blockUserAction = "Block user"
     override val unblockUserAction = "Unblock user"
     override val blockConfirmTitle = "Block this user?"
@@ -1640,6 +1648,9 @@ private object BanglaAppStrings : AppStrings {
     override val connectionIssue = "সংযোগে সমস্যা"
     override val connectionFailedNetwork = "সংযোগ ব্যর্থ — নেটওয়ার্ক পরীক্ষা করুন"
     override val minimizeCallDesc = "কল ছোট করুন"
+    override val leaveDuringCallTitle = "চলমান কল কাটবেন?"
+    override val leaveDuringCallBody = "এই চ্যাট থেকে বের হলে আপনার চলমান কলটি কেটে যাবে।"
+    override val endAndLeaveBtn = "কল কেটে বের হন"
     override val muteLabel = "মিউট"
     override val unmuteLabel = "আনমিউট"
     override val endLabel = "কাটুন"
@@ -1660,6 +1671,7 @@ private object BanglaAppStrings : AppStrings {
     override val noForwardTargets = "ফরওয়ার্ড করার জন্য অন্য কোনো চ্যাট নেই।"
     override val seenDesc = "দেখা হয়েছে"
     override val sentDesc = "পাঠানো হয়েছে"
+    override val queuedOfflineDesc = "অফলাইন কিউতে আছে — নেটওয়ার্ক ফিরলে পাঠাবে"
     override val blockUserAction = "ব্লক করুন"
     override val unblockUserAction = "আনব্লক করুন"
     override val blockConfirmTitle = "এই ব্যবহারকারীকে ব্লক করবেন?"

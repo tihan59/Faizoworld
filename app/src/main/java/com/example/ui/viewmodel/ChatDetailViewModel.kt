@@ -317,9 +317,47 @@ class ChatDetailViewModel(
                     pendingStore.load(currentUserId, conversationId)
                 }
                 if (saved.isNotEmpty()) {
+                    val visibleIds = (visibleMessagesState.value as? UiState.Success)
+                        ?.data
+                        ?.mapTo(HashSet()) { it.id }
+                        .orEmpty()
+                    val alreadySynced = saved.filter { it.localId in visibleIds }
                     val existingIds = _pendingUploads.value.mapTo(HashSet()) { it.localId }
-                    val merged = _pendingUploads.value + saved.filterNot { it.localId in existingIds }
-                    _pendingUploads.value = merged
+                    val recovered = recoverLoadedPendingUploads(
+                        saved = saved,
+                        visibleMessageIds = visibleIds,
+                        inFlightIds = inFlightLocalIds,
+                        existingIds = existingIds,
+                    )
+                    if (recovered.isNotEmpty()) {
+                        _pendingUploads.value = _pendingUploads.value + recovered
+                    }
+                    if (alreadySynced.isNotEmpty()) {
+                        val remaining = (_pendingUploads.value).filterNot { it.localId in visibleIds }
+                        CoroutineScope(NonCancellable + Dispatchers.IO).launch {
+                            alreadySynced.forEach { pendingStore.cleanupBlobsForItem(it.localId) }
+                            pendingStore.save(currentUserId, conversationId, remaining)
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            visibleMessagesState.collect { state ->
+                val messages = (state as? UiState.Success)?.data ?: return@collect
+                val visibleIds = messages.mapTo(HashSet()) { it.id }
+                val currentPending = _pendingUploads.value
+                val syncedItems = currentPending.filter { it.localId in visibleIds }
+                if (syncedItems.isNotEmpty()) {
+                    val remaining = currentPending.filterNot { it.localId in visibleIds }
+                    _pendingUploads.value = remaining
+                    val store = pendingStore
+                    if (store != null) {
+                        CoroutineScope(NonCancellable + Dispatchers.IO).launch {
+                            syncedItems.forEach { store.cleanupBlobsForItem(it.localId) }
+                            store.save(currentUserId, conversationId, remaining)
+                        }
+                    }
                 }
             }
         }
@@ -2090,7 +2128,7 @@ class ChatDetailViewModel(
             return
         }
         cleanupWebRtc()
-        viewModelScope.launch {
+        CoroutineScope(NonCancellable + Dispatchers.IO).launch {
             val result = repository.updateCallStatus(
                 conversationId = conversationId,
                 callId = call.id,
@@ -2117,7 +2155,7 @@ class ChatDetailViewModel(
     ) {
         if (!call.isRinging() || call.callerId != currentUserId) return
         cleanupWebRtc()
-        viewModelScope.launch {
+        CoroutineScope(NonCancellable + Dispatchers.IO).launch {
             val result = repository.updateCallStatus(
                 conversationId = conversationId,
                 callId = call.id,
@@ -2145,7 +2183,7 @@ class ChatDetailViewModel(
         val isGroupCall = conversation?.isGroup() == true || call.memberUids.size > 2
         val isUnansweredCallerEnd = call.isRinging() && call.callerId == currentUserId
         cleanupWebRtc()
-        viewModelScope.launch {
+        CoroutineScope(NonCancellable + Dispatchers.IO).launch {
             if (isGroupCall) {
                 val leaveResult = repository.leaveGroupCall(
                     conversationId = conversationId,
@@ -2233,6 +2271,35 @@ class ChatDetailViewModel(
         ): List<ChatMessage> {
             val safeLimit = limit.coerceAtLeast(1)
             return if (messages.size <= safeLimit) messages else messages.takeLast(safeLimit)
+        }
+
+        internal fun filterDisplayablePendingUploads(
+            pendingUploads: List<PendingMediaUpload>,
+            visibleMessages: List<ChatMessage>,
+        ): List<PendingMediaUpload> {
+            if (pendingUploads.isEmpty()) return emptyList()
+            val visibleIds = visibleMessages.mapTo(HashSet(visibleMessages.size)) { it.id }
+            return pendingUploads.filter { up -> up.localId !in visibleIds }
+        }
+
+        internal fun recoverLoadedPendingUploads(
+            saved: List<PendingMediaUpload>,
+            visibleMessageIds: Set<String>,
+            inFlightIds: Set<String>,
+            existingIds: Set<String>,
+        ): List<PendingMediaUpload> {
+            return saved
+                .filterNot { it.localId in visibleMessageIds || it.localId in existingIds }
+                .map { item ->
+                    if (!item.isFailed && item.localId !in inFlightIds) {
+                        item.copy(
+                            isFailed = true,
+                            errorMessage = "Paused — tap Retry to send.",
+                        )
+                    } else {
+                        item
+                    }
+                }
         }
     }
 }

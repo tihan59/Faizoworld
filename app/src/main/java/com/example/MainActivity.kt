@@ -19,6 +19,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.firebase.configureAppCheck
 import com.example.data.notifications.CallNotificationActionReceiver
@@ -37,8 +38,9 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase operations
+        // Configure Firebase App Check and Firestore offline persistence before any UI or listeners start
         configureAppCheck(this, intent)
+        FirestoreProvider.configure(this)
         FaizoNotificationHelper.ensureChannels(this)
         skipSplashOnLaunch = shouldBypassSplashForIntent(intent)
         updateLockScreenCallFlags(isIncomingCallIntent(intent))

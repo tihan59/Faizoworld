@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -225,9 +226,11 @@ import com.example.ui.components.rememberChatMoodPalette
 import com.example.ui.theme.ErrorRose
 import com.example.ui.theme.rememberAppStrings
 import com.example.ui.viewmodel.ChatDetailViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.webrtc.PeerConnection
 
 private val ReactionOptions = listOf("❤️", "👍", "😂", "😲", "🔥", "🤲")
@@ -377,6 +380,7 @@ fun ChatScreen(
     var previousOnlineState by remember { mutableStateOf(isOnline) }
 
     var isRecordingVoice by remember { mutableStateOf(false) }
+    var isFinalizingVoice by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableLongStateOf(0L) }
     var recordingAmplitude by remember { mutableFloatStateOf(0.1f) }
     var showMoodSheet by remember { mutableStateOf(false) }
@@ -415,6 +419,7 @@ fun ChatScreen(
     }
     var showCallModal by remember { mutableStateOf(false) }
     var minimizedCallId by remember { mutableStateOf<String?>(null) }
+    var showLeaveDuringCallDialog by remember { mutableStateOf(false) }
     var isSpeakerOn by remember(activeCall?.id) { mutableStateOf(defaultSpeakerForCall(activeCall?.isVideoCall() == true)) }
     var callElapsedSeconds by remember { mutableLongStateOf(0L) }
     var callMicLevel by remember { mutableFloatStateOf(0.1f) }
@@ -427,8 +432,7 @@ fun ChatScreen(
     var autoAcceptedDone by remember(autoAcceptCallId) { mutableStateOf(false) }
 
     val displayedPendingUploads = remember(pendingUploads, visibleMessages) {
-        val visibleIds = visibleMessages.mapTo(HashSet()) { it.id }
-        pendingUploads.filter { up -> up.isFailed || up.localId !in visibleIds }
+        ChatDetailViewModel.filterDisplayablePendingUploads(pendingUploads, visibleMessages)
     }
     val totalLazyItemsCount = visibleMessages.size + displayedPendingUploads.size + if (hasMoreOlderMessages) 1 else 0
     val isScrolledAway by remember(totalLazyItemsCount) {
@@ -652,10 +656,20 @@ fun ChatScreen(
             while (isRecordingVoice) {
                 recordingAmplitude = voiceRecorder.readAmplitudeNormalized()
                 recordingSeconds = (System.currentTimeMillis() - started) / 1000L
-                if (recordingSeconds >= 90L && conversation != null) {
+                if (recordingSeconds >= 90L && conversation != null && !isFinalizingVoice) {
                     isRecordingVoice = false
-                    voiceRecorder.stopAndEncodeBase64()?.let { (b64, dur) ->
-                        viewModel.sendVoiceNote(conversation, currentUser.name, b64, dur, context)
+                    isFinalizingVoice = true
+                    try {
+                        val encoded = withContext(Dispatchers.Default) {
+                            voiceRecorder.stopAndEncodeBase64()
+                        }
+                        if (encoded != null) {
+                            viewModel.sendVoiceNote(conversation, currentUser.name, encoded.first, encoded.second, context)
+                        } else {
+                            viewModel.setActionError(strings.voiceTooShortError)
+                        }
+                    } finally {
+                        isFinalizingVoice = false
                     }
                     break
                 }
@@ -675,10 +689,10 @@ fun ChatScreen(
     }
 
     // Auto-accept incoming call if opened via global call overlay or notification Accept button
-    LaunchedEffect(autoAcceptCallId, activeCall?.id, activeCall?.status) {
+    LaunchedEffect(autoAcceptCallId, activeCall?.id, activeCall?.status, activeCall?.joinedUids) {
         val targetCallId = autoAcceptCallId ?: return@LaunchedEffect
         val call = activeCall ?: return@LaunchedEffect
-        if (!autoAcceptedDone && call.id == targetCallId && call.isRinging() && call.callerId != currentUser.uid) {
+        if (shouldAutoAcceptCall(call, targetCallId, currentUser.uid, autoAcceptedDone)) {
             val completeAccept: () -> Unit = {
                 if (!autoAcceptedDone) {
                     val latestCall = activeCall?.takeIf { it.id == targetCallId } ?: call
@@ -712,11 +726,7 @@ fun ChatScreen(
         strings.isBangla,
     ) {
         val call = activeCall
-        val inCallAsParticipant = call != null && (
-            (call.memberUids.size <= 2 && call.isConnected()) ||
-                currentUser.uid in call.activeParticipantUids() ||
-                (call.isRinging() && call.callerId == currentUser.uid)
-            )
+        val inCallAsParticipant = isParticipatingInCall(call, currentUser.uid)
         if (call != null && inCallAsParticipant) {
             FaizoCallForegroundService.startOrUpdate(
                 context = context,
@@ -745,7 +755,7 @@ fun ChatScreen(
     }
 
     // Sync call modal visibility without clobbering outgoing startVoiceCall before Firestore emits
-    LaunchedEffect(activeCall?.id, activeCall?.status, isStartingCall, minimizedCallId) {
+    LaunchedEffect(activeCall?.id, activeCall?.status, activeCall?.joinedUids, isStartingCall, minimizedCallId) {
         val call = activeCall
         if (call == null && !isStartingCall) {
             minimizedCallId = null
@@ -759,16 +769,19 @@ fun ChatScreen(
         )
     }
 
+    // Keep UI speaker toggle synced with active system audio route (Bluetooth, headset, speaker, earpiece)
+    LaunchedEffect(activeAudioRoute, activeCall?.id) {
+        if (activeCall != null) {
+            isSpeakerOn = activeAudioRoute == com.example.data.model.AudioRouteOption.SPEAKER
+        }
+    }
+
     // Real-time WebRTC call audio routing & elapsed timer
     LaunchedEffect(activeCall?.id, activeCall?.status, activeCall?.joinedUids, isStartingCall) {
         val call = activeCall
-        val inCallAsParticipant = call != null && (
-            (call.memberUids.size <= 2 && call.isConnected()) ||
-                currentUser.uid in call.activeParticipantUids() ||
-                (call.isRinging() && call.callerId == currentUser.uid)
-            )
+        val inCallAsParticipant = isParticipatingInCall(call, currentUser.uid)
         if (call != null && inCallAsParticipant) {
-            callAudioController.startAudioSession(speakerOn = defaultSpeakerForCall(call.isVideoCall()))
+            callAudioController.startAudioSession(speakerOn = isSpeakerOn)
         }
         if (call != null && call.isConnected() && inCallAsParticipant) {
             val startTime = System.currentTimeMillis()
@@ -967,6 +980,18 @@ fun ChatScreen(
         }
     }
 
+    val attemptNavigateBack: () -> Unit = {
+        if (isParticipatingInCall(activeCall, currentUser.uid)) {
+            showLeaveDuringCallDialog = true
+        } else {
+            onNavigateBack()
+        }
+    }
+
+    BackHandler(enabled = !showCallModal && isParticipatingInCall(activeCall, currentUser.uid)) {
+        showLeaveDuringCallDialog = true
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -977,7 +1002,7 @@ fun ChatScreen(
                     ),
                     navigationIcon = {
                         IconButton(
-                            onClick = onNavigateBack,
+                            onClick = attemptNavigateBack,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("chat_back_button"),
@@ -1431,7 +1456,7 @@ fun ChatScreen(
                 recordingSeconds = recordingSeconds,
                 recordingAmplitude = recordingAmplitude,
                 onStartVoiceRecording = {
-                    if (conversation != null) {
+                    if (conversation != null && !isFinalizingVoice) {
                         ensureMicPermission {
                             if (voiceRecorder.start()) {
                                 isRecordingVoice = true
@@ -1446,27 +1471,50 @@ fun ChatScreen(
                     isRecordingVoice = false
                 },
                 onFinishVoiceRecording = {
-                    isRecordingVoice = false
-                    val encoded = voiceRecorder.stopAndEncodeBase64()
-                    if (encoded != null && conversation != null) {
-                        viewModel.sendVoiceNote(
-                            conversation = conversation,
-                            senderName = currentUser.name,
-                            base64Audio = encoded.first,
-                            durationSec = encoded.second,
-                            context = context,
-                        )
-                    } else {
-                        viewModel.setActionError(strings.voiceTooShortError)
+                    if (!isFinalizingVoice) {
+                        isRecordingVoice = false
+                        isFinalizingVoice = true
+                        val targetConv = conversation
+                        scope.launch {
+                            try {
+                                val encoded = withContext(Dispatchers.Default) {
+                                    voiceRecorder.stopAndEncodeBase64()
+                                }
+                                if (encoded != null && targetConv != null) {
+                                    viewModel.sendVoiceNote(
+                                        conversation = targetConv,
+                                        senderName = currentUser.name,
+                                        base64Audio = encoded.first,
+                                        durationSec = encoded.second,
+                                        context = context,
+                                    )
+                                } else {
+                                    viewModel.setActionError(strings.voiceTooShortError)
+                                }
+                            } finally {
+                                isFinalizingVoice = false
+                            }
+                        }
                     }
                 },
                 onOpenVoiceEffectsStudio = {
-                    isRecordingVoice = false
-                    val pcm = voiceRecorder.stopAndExtractPcm()
-                    if (pcm != null) {
-                        voiceStudioPcm = pcm
-                    } else {
-                        viewModel.setActionError(strings.voiceTooShortError)
+                    if (!isFinalizingVoice) {
+                        isRecordingVoice = false
+                        isFinalizingVoice = true
+                        scope.launch {
+                            try {
+                                val pcm = withContext(Dispatchers.Default) {
+                                    voiceRecorder.stopAndExtractPcm()
+                                }
+                                if (pcm != null) {
+                                    voiceStudioPcm = pcm
+                                } else {
+                                    viewModel.setActionError(strings.voiceTooShortError)
+                                }
+                            } finally {
+                                isFinalizingVoice = false
+                            }
+                        }
                     }
                 },
                 onPickPhotoClick = {
@@ -1501,12 +1549,19 @@ fun ChatScreen(
                 pendingScheduledMessages = pendingScheduledForChat,
                 onSendScheduledNow = { item ->
                     conversation?.let { conv ->
-                        viewModel.sendMessage(
-                            conversation = conv,
-                            senderName = currentUser.name,
-                            overrideText = item.text,
-                        )
-                        ScheduledMessagesStore.remove(context, currentUser.uid, item.id)
+                        val claimed = ScheduledMessagesStore.tryClaimInFlight(context, currentUser.uid, item.id)
+                        if (claimed != null) {
+                            try {
+                                viewModel.sendMessage(
+                                    conversation = conv,
+                                    senderName = currentUser.name,
+                                    overrideText = claimed.text,
+                                )
+                                ScheduledMessagesStore.remove(context, currentUser.uid, claimed.id)
+                            } finally {
+                                ScheduledMessagesStore.releaseInFlight(claimed.id)
+                            }
+                        }
                     }
                 },
                 onDeleteScheduled = { item ->
@@ -2365,8 +2420,9 @@ fun ChatScreen(
                 onToggleCamera = viewModel::toggleCameraEnabled,
                 onSwitchCamera = viewModel::switchCamera,
                 onToggleSpeaker = {
-                    isSpeakerOn = !isSpeakerOn
-                    callAudioController.setSpeakerphone(isSpeakerOn)
+                    val nextSpeaker = activeAudioRoute != com.example.data.model.AudioRouteOption.SPEAKER
+                    isSpeakerOn = nextSpeaker
+                    callAudioController.setSpeakerphone(nextSpeaker)
                 },
                 onDismissMinimized = {
                     minimizedCallId = currentCall.id
@@ -2394,8 +2450,9 @@ fun ChatScreen(
                 connectedMeshPeerUids = connectedMeshPeerUids,
                 onToggleMute = { viewModel.toggleCallMute(currentCall) },
                 onToggleSpeaker = {
-                    isSpeakerOn = !isSpeakerOn
-                    callAudioController.setSpeakerphone(isSpeakerOn)
+                    val nextSpeaker = activeAudioRoute != com.example.data.model.AudioRouteOption.SPEAKER
+                    isSpeakerOn = nextSpeaker
+                    callAudioController.setSpeakerphone(nextSpeaker)
                 },
                 onDismissMinimized = {
                     minimizedCallId = currentCall.id
@@ -2421,6 +2478,48 @@ fun ChatScreen(
             onDismiss = { showAudioRouteSheet = false },
         )
     }
+
+    if (showLeaveDuringCallDialog) {
+        val callToEnd = activeCall
+        AlertDialog(
+            onDismissRequest = { showLeaveDuringCallDialog = false },
+            title = { Text(strings.leaveDuringCallTitle) },
+            text = { Text(strings.leaveDuringCallBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveDuringCallDialog = false
+                        minimizedCallId = null
+                        showCallModal = false
+                        if (callToEnd != null) {
+                            viewModel.endVoiceCall(callToEnd, conversation, currentUser.name, callElapsedSeconds)
+                        }
+                        callAudioController.stopAudioSession()
+                        FaizoCallForegroundService.stop(context)
+                        onNavigateBack()
+                    },
+                    modifier = Modifier.testTag("confirm_end_call_and_leave"),
+                ) {
+                    Text(strings.endAndLeaveBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveDuringCallDialog = false }) {
+                    Text(strings.cancel)
+                }
+            },
+        )
+    }
+}
+
+internal fun isParticipatingInCall(
+    call: com.example.data.model.VoiceCallSession?,
+    currentUserId: String,
+): Boolean {
+    if (call == null || !call.isActive()) return false
+    return (call.memberUids.size <= 2 && call.isConnected()) ||
+        currentUserId in call.activeParticipantUids() ||
+        (call.isRinging() && call.callerId == currentUserId)
 }
 
 internal fun defaultSpeakerForCall(isVideo: Boolean): Boolean = isVideo
@@ -2434,8 +2533,19 @@ internal fun shouldKeepOrOpenCallModal(
 ): Boolean {
     if (call == null) return isStartingCall && currentlyShowing
     if (minimizedCallId == call.id) return false
-    if (call.callerId == currentUserId || call.isConnected()) return true
+    if (isParticipatingInCall(call, currentUserId)) return true
     return currentlyShowing
+}
+
+internal fun shouldAutoAcceptCall(
+    call: com.example.data.model.VoiceCallSession?,
+    targetCallId: String?,
+    currentUserId: String,
+    autoAcceptedDone: Boolean,
+): Boolean {
+    if (autoAcceptedDone || targetCallId.isNullOrBlank() || call == null) return false
+    if (call.id != targetCallId || !call.isActive() || call.callerId == currentUserId) return false
+    return call.isRinging() || (call.memberUids.size > 2 && currentUserId !in call.activeParticipantUids())
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -3981,10 +4091,23 @@ private fun MessageBubbleInner(
             }
 
             if (isMine && msgType != MessageType.CALL_LOG) {
+                val isPending = message.isPendingSync
                 Icon(
-                    imageVector = if (isSeen) Icons.Rounded.DoneAll else Icons.Rounded.Done,
-                    contentDescription = if (isSeen) strings.seenDesc else strings.sentDesc,
-                    tint = if (isSeen) Color(0xFF7DD3FC) else metaColor.copy(alpha = 0.78f),
+                    imageVector = when {
+                        isPending -> Icons.Rounded.Schedule
+                        isSeen -> Icons.Rounded.DoneAll
+                        else -> Icons.Rounded.Done
+                    },
+                    contentDescription = when {
+                        isPending -> strings.queuedOfflineDesc
+                        isSeen -> strings.seenDesc
+                        else -> strings.sentDesc
+                    },
+                    tint = when {
+                        isPending -> metaColor.copy(alpha = 0.72f)
+                        isSeen -> Color(0xFF7DD3FC)
+                        else -> metaColor.copy(alpha = 0.78f)
+                    },
                     modifier = Modifier.size(14.dp),
                 )
             }

@@ -15,6 +15,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.model.AppLanguage
 import com.example.data.model.Conversation
@@ -22,7 +23,6 @@ import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,7 +147,7 @@ class FaizoBackgroundAlertService : Service() {
         activeUid = uid
 
         val db = runCatching {
-            FirebaseFirestore.getInstance(applicationContext.getString(R.string.firestore_database_id))
+            FirestoreProvider.getInstance(applicationContext)
         }.getOrNull() ?: return
 
         userListener = db.collection("users").document(uid)

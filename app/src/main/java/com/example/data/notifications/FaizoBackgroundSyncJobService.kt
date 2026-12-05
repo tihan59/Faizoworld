@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.model.AppLanguage
 import com.example.data.model.Conversation
@@ -15,7 +16,6 @@ import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +50,7 @@ class FaizoBackgroundSyncJobService : JobService() {
             var shouldReschedule = false
             try {
                 val appCtx = applicationContext
-                val db = FirebaseFirestore.getInstance(appCtx.getString(R.string.firestore_database_id))
+                val db = FirestoreProvider.getInstance(appCtx)
                 val isBangla = runCatching {
                     withTimeoutOrNull(800L) {
                         ThemePreferencesRepository(appCtx).appLanguage.first() == AppLanguage.BANGLA

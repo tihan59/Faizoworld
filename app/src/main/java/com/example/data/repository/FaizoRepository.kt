@@ -1,7 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
-import com.example.R
+import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.PhoneAndLookupUtils
 import com.example.data.firebase.handleFirestoreError
@@ -30,13 +30,14 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -53,21 +54,48 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+
+private const val OFFLINE_QUEUE_WRITE_WAIT_MS = 2_500L
 
 class FaizoRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
     constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        db = FirestoreProvider.getInstance(context)
     )
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
+    }
+
+    private suspend fun awaitWriteOrQueuedOffline(
+        timeoutMs: Long = OFFLINE_QUEUE_WRITE_WAIT_MS,
+        block: suspend () -> Unit,
+    ) {
+        withTimeoutOrNull(timeoutMs) {
+            block()
+        }
+    }
+
+    private suspend fun Query.getWithCacheFallback(serverTimeoutMs: Long = 3_000L): QuerySnapshot {
+        val serverOrDefault = try {
+            withTimeoutOrNull(serverTimeoutMs) { get().await() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                e.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+            ) {
+                null
+            } else {
+                throw e
+            }
+        }
+        return serverOrDefault ?: get(Source.CACHE).await()
     }
 
     fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
@@ -698,12 +726,14 @@ class FaizoRepository(
         emitAll(
             db.collection("conversations")
                 .whereArrayContains("memberUids", userId)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    snapshot.toObjects(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { conv ->
-                            (conv.lastMessageAt ?: conv.createdAt ?: Timestamp(0, 0)).toDate().time
-                        }
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(isPendingSync = doc.metadata.hasPendingWrites())
+                    }.sortedByDescending { conv ->
+                        (conv.lastMessageAt ?: conv.createdAt ?: Timestamp(0, 0)).toDate().time
+                    }
                 }
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
@@ -733,11 +763,10 @@ class FaizoRepository(
                 return Result.success(emptyList())
             }
 
-            // 1. Query ALL conversations for this user directly from Firestore
+            // 1. Query ALL conversations for this user from Firestore (with offline cache fallback)
             val convSnapshot = db.collection("conversations")
                 .whereArrayContains("memberUids", uid)
-                .get()
-                .await()
+                .getWithCacheFallback()
 
             val conversations = convSnapshot
                 .toObjects(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -761,8 +790,7 @@ class FaizoRepository(
                                     .collection("messages")
                                     .whereArrayContains("memberUids", uid)
                                     .limit(300)
-                                    .get()
-                                    .await()
+                                    .getWithCacheFallback()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -984,16 +1012,19 @@ class FaizoRepository(
                 .document(conversationId)
                 .collection("messages")
                 .whereArrayContains("memberUids", currentUserId)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .conflate()
                 .map { snapshot ->
-                    snapshot.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(
-                            compareBy<ChatMessage>(
-                                { it.createdAt?.seconds ?: (Long.MAX_VALUE / 2L) },
-                                { it.createdAt?.nanoseconds ?: 0 },
-                            ),
-                        )
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(isPendingSync = doc.metadata.hasPendingWrites())
+                    }.sortedWith(
+                        compareBy<ChatMessage>(
+                            { it.createdAt?.seconds ?: (Long.MAX_VALUE / 2L) },
+                            { it.createdAt?.nanoseconds ?: 0 },
+                            { it.id },
+                        ),
+                    )
                 }
                 .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
@@ -1020,9 +1051,11 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId"
         return try {
             val uid = requireUserId()
-            val snap = withTimeout(8_000L) {
-                db.collection("conversations").document(conversationId).get().await()
-            }
+            val convRef = db.collection("conversations").document(conversationId)
+            val snap = runCatching {
+                withTimeoutOrNull(3_000L) { convRef.get().await() }
+            }.getOrNull()?.takeIf { it.exists() }
+                ?: convRef.get(Source.CACHE).await()
             val conversation = snap.toObject(Conversation::class.java)
                 ?: return Result.failure(IllegalStateException("Conversation no longer exists."))
             if (uid !in conversation.memberUids) {
@@ -1081,8 +1114,14 @@ class FaizoRepository(
             docPath = msgRef.path
 
             if (cleanClientId != null) {
+                val alreadyCachedLocally = runCatching {
+                    msgRef.get(Source.CACHE).await().exists()
+                }.getOrDefault(false)
+                if (alreadyCachedLocally) {
+                    return Result.success(Unit)
+                }
                 val alreadyOnServer = runCatching {
-                    withTimeout(3_000L) { msgRef.get(Source.SERVER).await().exists() }
+                    withTimeoutOrNull(1_500L) { msgRef.get(Source.SERVER).await().exists() } == true
                 }.getOrDefault(false)
                 if (alreadyOnServer) {
                     return Result.success(Unit)
@@ -1147,14 +1186,24 @@ class FaizoRepository(
             val batch = db.batch()
             batch.set(msgRef, msgPayload)
             batch.update(convRef, convUpdatePayload)
-            withTimeout(10_000L) {
+            val syncedOnServer = withTimeoutOrNull(OFFLINE_QUEUE_WRITE_WAIT_MS) {
                 batch.commit().await()
+                true
+            } == true
+            if (syncedOnServer) {
+                Result.success(Unit)
+            } else {
+                val queuedOffline = runCatching {
+                    msgRef.get(Source.CACHE).await().exists()
+                }.getOrDefault(false)
+                if (queuedOffline) {
+                    Result.success(Unit)
+                } else {
+                    Result.failure(
+                        IllegalStateException("Message could not be queued offline. Tap Retry.")
+                    )
+                }
             }
-            Result.success(Unit)
-        } catch (t: TimeoutCancellationException) {
-            Result.failure(
-                IllegalStateException("Message queued offline or timed out. Tap Retry once online.", t)
-            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1204,7 +1253,7 @@ class FaizoRepository(
                     ),
                 )
             }
-            batch.commit().await()
+            awaitWriteOrQueuedOffline { batch.commit().await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1280,7 +1329,7 @@ class FaizoRepository(
             val batch = db.batch()
             batch.set(msgRef, payload)
             batch.update(convRef, convUpdates)
-            batch.commit().await()
+            awaitWriteOrQueuedOffline { batch.commit().await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1294,12 +1343,14 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId/messages/$messageId"
         return try {
             requireUserId()
-            db.collection("conversations")
-                .document(conversationId)
-                .collection("messages")
-                .document(messageId)
-                .delete()
-                .await()
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations")
+                    .document(conversationId)
+                    .collection("messages")
+                    .document(messageId)
+                    .delete()
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1358,7 +1409,7 @@ class FaizoRepository(
                 )
             }
 
-            batch.commit().await()
+            awaitWriteOrQueuedOffline { batch.commit().await() }
             ChatStorageHelper.deleteUrlIfStorage(message.mediaData)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1373,15 +1424,17 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId"
         return try {
             val uid = requireUserId()
-            db.collection("conversations")
-                .document(conversationId)
-                .update(
-                    mapOf(
-                        "clearedAt.$uid" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations")
+                    .document(conversationId)
+                    .update(
+                        mapOf(
+                            "clearedAt.$uid" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
-                .await()
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1398,14 +1451,16 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId"
         return try {
             val uid = requireUserId()
-            db.collection("conversations").document(conversationId)
-                .update(
-                    mapOf(
-                        "archivedBy.$uid" to (if (archived) true else FieldValue.delete()),
-                        "updatedAt" to FieldValue.serverTimestamp(),
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations").document(conversationId)
+                    .update(
+                        mapOf(
+                            "archivedBy.$uid" to (if (archived) true else FieldValue.delete()),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
-                .await()
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1422,14 +1477,16 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId"
         return try {
             val uid = requireUserId()
-            db.collection("conversations").document(conversationId)
-                .update(
-                    mapOf(
-                        "mutedBy.$uid" to (if (muted) true else FieldValue.delete()),
-                        "updatedAt" to FieldValue.serverTimestamp(),
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations").document(conversationId)
+                    .update(
+                        mapOf(
+                            "mutedBy.$uid" to (if (muted) true else FieldValue.delete()),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
-                .await()
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1448,14 +1505,16 @@ class FaizoRepository(
             val needsReadUpdate = conversation.unreadFor(uid) > 0 ||
                 (lastMsgMillis > 0L && myLastReadMillis < lastMsgMillis)
             if (!needsReadUpdate) return Result.success(Unit)
-            db.collection("conversations").document(conversation.id)
-                .update(
-                    mapOf(
-                        "unreadCounts.$uid" to 0L,
-                        "lastReadAt.$uid" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations").document(conversation.id)
+                    .update(
+                        mapOf(
+                            "unreadCounts.$uid" to 0L,
+                            "lastReadAt.$uid" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1469,13 +1528,15 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId"
         return try {
             requireUserId()
-            db.collection("conversations").document(conversationId)
-                .update(
-                    mapOf(
-                        "moodTheme" to mood.key,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations").document(conversationId)
+                    .update(
+                        mapOf(
+                            "moodTheme" to mood.key,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1494,15 +1555,17 @@ class FaizoRepository(
         val docPath = "conversations/$conversationId"
         return try {
             requireUserId()
-            db.collection("conversations").document(conversationId)
-                .update(
-                    mapOf(
-                        "anchorMessageId" to anchorMessageId.trim().take(128),
-                        "anchorText" to anchorText.trim().take(240),
-                        "anchorAuthorName" to anchorAuthorName.trim().take(50),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations").document(conversationId)
+                    .update(
+                        mapOf(
+                            "anchorMessageId" to anchorMessageId.trim().take(128),
+                            "anchorText" to anchorText.trim().take(240),
+                            "anchorAuthorName" to anchorAuthorName.trim().take(50),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1526,10 +1589,12 @@ class FaizoRepository(
                 }
 
             val value: Any = if (isTyping) FieldValue.serverTimestamp() else FieldValue.delete()
-            db.collection("conversations")
-                .document(conversationId)
-                .update(mapOf("typingUpdatedAt.$uid" to value))
-                .await()
+            awaitWriteOrQueuedOffline(1_500L) {
+                db.collection("conversations")
+                    .document(conversationId)
+                    .update(mapOf("typingUpdatedAt.$uid" to value))
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1553,12 +1618,14 @@ class FaizoRepository(
             require(emoji.isNotBlank() && emoji.length <= 16)
             val nextEmoji = if (currentUserReaction == emoji) null else emoji
             val value: Any = nextEmoji ?: FieldValue.delete()
-            db.collection("conversations")
-                .document(conversationId)
-                .collection("messages")
-                .document(messageId)
-                .update(mapOf("reactions.$uid" to value))
-                .await()
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations")
+                    .document(conversationId)
+                    .collection("messages")
+                    .document(messageId)
+                    .update(mapOf("reactions.$uid" to value))
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1619,7 +1686,7 @@ class FaizoRepository(
             val batch = db.batch()
             batch.set(msgRef, msgPayload)
             batch.update(convRef, convUpdatePayload)
-            withTimeout(10_000L) { batch.commit().await() }
+            awaitWriteOrQueuedOffline { batch.commit().await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1642,12 +1709,14 @@ class FaizoRepository(
                 require(optionIndex in message.pollOptions.indices) { "Invalid poll option selected." }
             }
             val value: Any = optionIndex?.toLong() ?: FieldValue.delete()
-            db.collection("conversations")
-                .document(conversationId)
-                .collection("messages")
-                .document(message.id)
-                .update(mapOf("pollVotes.$uid" to value))
-                .await()
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations")
+                    .document(conversationId)
+                    .collection("messages")
+                    .document(message.id)
+                    .update(mapOf("pollVotes.$uid" to value))
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1711,7 +1780,7 @@ class FaizoRepository(
             val batch = db.batch()
             batch.set(msgRef, msgPayload)
             batch.update(convRef, convUpdatePayload)
-            withTimeout(10_000L) { batch.commit().await() }
+            awaitWriteOrQueuedOffline { batch.commit().await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2282,12 +2351,14 @@ class FaizoRepository(
         return try {
             val uid = requireUserId()
             val value: Any = if (starred) true else FieldValue.delete()
-            db.collection("conversations")
-                .document(conversationId)
-                .collection("messages")
-                .document(messageId)
-                .update(mapOf("starredBy.$uid" to value))
-                .await()
+            awaitWriteOrQueuedOffline {
+                db.collection("conversations")
+                    .document(conversationId)
+                    .collection("messages")
+                    .document(messageId)
+                    .update(mapOf("starredBy.$uid" to value))
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3415,7 +3486,7 @@ class FaizoRepository(
                     put("sourceSenderName", it)
                 }
             }
-            noteRef.set(payload).await()
+            awaitWriteOrQueuedOffline { noteRef.set(payload).await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3434,12 +3505,14 @@ class FaizoRepository(
             val uid = requireUserId()
             val ref = db.collection("users").document(uid).collection("savedNotes").document(noteId)
             docPath = ref.path
-            ref.update(
-                mapOf(
-                    "pinned" to pinned,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
+            awaitWriteOrQueuedOffline {
+                ref.update(
+                    mapOf(
+                        "pinned" to pinned,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3455,7 +3528,7 @@ class FaizoRepository(
             val uid = requireUserId()
             val ref = db.collection("users").document(uid).collection("savedNotes").document(noteId)
             docPath = ref.path
-            ref.delete().await()
+            awaitWriteOrQueuedOffline { ref.delete().await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

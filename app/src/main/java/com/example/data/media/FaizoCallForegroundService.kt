@@ -17,6 +17,9 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.notifications.CallNotificationActionReceiver
 import com.example.data.notifications.FaizoNotificationHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private const val CALL_FGS_TAG = "FaizoCallFgs"
 private const val ONGOING_CALL_NOTIFICATION_ID = 44010
@@ -148,6 +151,7 @@ class FaizoCallForegroundService : Service() {
         try {
             ServiceCompat.startForeground(this, ONGOING_CALL_NOTIFICATION_ID, notification, fgsType)
             isServiceActive = true
+            _isCallServiceRunning.value = true
         } catch (t: Throwable) {
             val micOnlyType = resolveForegroundServiceType(
                 sdkInt = Build.VERSION.SDK_INT,
@@ -158,6 +162,7 @@ class FaizoCallForegroundService : Service() {
                 try {
                     ServiceCompat.startForeground(this, ONGOING_CALL_NOTIFICATION_ID, notification, micOnlyType)
                     isServiceActive = true
+                    _isCallServiceRunning.value = true
                 } catch (fallbackEx: Throwable) {
                     Log.w(CALL_FGS_TAG, "Unable to enter microphone foreground call service", fallbackEx)
                     stopForegroundAndSelf()
@@ -173,6 +178,7 @@ class FaizoCallForegroundService : Service() {
 
     private fun stopForegroundAndSelf() {
         isServiceActive = false
+        _isCallServiceRunning.value = false
         activeCallId = null
         connectedSinceMillis = 0L
         try {
@@ -184,6 +190,7 @@ class FaizoCallForegroundService : Service() {
 
     override fun onDestroy() {
         isServiceActive = false
+        _isCallServiceRunning.value = false
         activeCallId = null
         connectedSinceMillis = 0L
         try {
@@ -205,6 +212,9 @@ class FaizoCallForegroundService : Service() {
 
         @Volatile
         private var isServiceActive = false
+
+        private val _isCallServiceRunning = MutableStateFlow(false)
+        val isCallServiceRunning: StateFlow<Boolean> = _isCallServiceRunning.asStateFlow()
 
         internal fun resolveForegroundServiceType(
             sdkInt: Int,
@@ -246,9 +256,11 @@ class FaizoCallForegroundService : Service() {
             }
             try {
                 isServiceActive = true
+                _isCallServiceRunning.value = true
                 ContextCompat.startForegroundService(appCtx, intent)
             } catch (t: Throwable) {
                 isServiceActive = false
+                _isCallServiceRunning.value = false
                 Log.w(CALL_FGS_TAG, "Could not start call foreground service", t)
             }
         }
@@ -256,6 +268,7 @@ class FaizoCallForegroundService : Service() {
         fun stop(context: Context) {
             if (!isServiceActive) return
             isServiceActive = false
+            _isCallServiceRunning.value = false
             val appCtx = context.applicationContext
             try {
                 appCtx.stopService(Intent(appCtx, FaizoCallForegroundService::class.java))

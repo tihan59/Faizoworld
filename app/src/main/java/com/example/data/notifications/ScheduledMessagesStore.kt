@@ -73,12 +73,27 @@ object ScheduledMessagesSerializer {
         items.filter { it.scheduledAtMillis <= nowMs }.sortedBy { it.scheduledAtMillis }
 }
 
+internal class ScheduledSendClaimTracker {
+    private val lock = Any()
+    private val inFlightIds = mutableSetOf<String>()
+
+    fun tryClaim(itemId: String): Boolean = synchronized(lock) {
+        if (itemId.isBlank()) return false
+        inFlightIds.add(itemId)
+    }
+
+    fun release(itemId: String) = synchronized(lock) {
+        inFlightIds.remove(itemId)
+    }
+}
+
 object ScheduledMessagesStore {
     const val EXTRA_USER_ID = "extra_sched_user_id"
     const val EXTRA_ITEM_ID = "extra_sched_item_id"
     const val ACTION_TRIGGER_SCHEDULED = "com.example.action.SEND_SCHEDULED_MESSAGE"
 
     private val lock = Any()
+    private val claimTracker = ScheduledSendClaimTracker()
     private val _changes = MutableStateFlow(0L)
     val changes: StateFlow<Long> = _changes.asStateFlow()
 
@@ -122,9 +137,31 @@ object ScheduledMessagesStore {
         nowMs: Long = System.currentTimeMillis(),
     ): List<ScheduledMessageItem> = ScheduledMessagesSerializer.filterDueItems(listForUser(context, userId), nowMs)
 
+    fun tryClaimInFlight(
+        context: Context,
+        userId: String,
+        itemId: String,
+    ): ScheduledMessageItem? {
+        if (userId.isBlank() || itemId.isBlank()) return null
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            val item = readItemsLocked(appCtx, userId).firstOrNull { it.id == itemId } ?: return null
+            if (!claimTracker.tryClaim(itemId)) return null
+            return item
+        }
+    }
+
+    fun releaseInFlight(itemId: String) {
+        if (itemId.isBlank()) return
+        synchronized(lock) {
+            claimTracker.release(itemId)
+        }
+    }
+
     fun remove(context: Context, userId: String, itemId: String) {
         val appCtx = context.applicationContext
         synchronized(lock) {
+            claimTracker.release(itemId)
             val current = readItemsLocked(appCtx, userId)
             val filtered = current.filterNot { it.id == itemId }
             if (filtered.size != current.size) {

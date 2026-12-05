@@ -25,7 +25,7 @@ class ScheduledMessageAlarmReceiver : BroadcastReceiver() {
         if (userId.isBlank() || itemId.isBlank()) return
 
         val appCtx = context.applicationContext
-        val item = ScheduledMessagesStore.getById(appCtx, userId, itemId) ?: return
+        val item = ScheduledMessagesStore.tryClaimInFlight(appCtx, userId, itemId) ?: return
         val pendingResult = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -82,6 +82,7 @@ class ScheduledMessageAlarmReceiver : BroadcastReceiver() {
             } catch (e: Exception) {
                 Log.w(SCHED_TAG, "Scheduled message alarm handling failed", e)
             } finally {
+                ScheduledMessagesStore.releaseInFlight(item.id)
                 pendingResult.finish()
             }
         }

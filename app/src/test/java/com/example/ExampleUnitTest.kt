@@ -2,10 +2,12 @@ package com.example
 
 import android.content.pm.ServiceInfo
 import android.os.Build
+import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.PhoneAndLookupUtils
 import com.example.data.firebase.ReleaseAppCheckStrategy
 import com.example.data.firebase.ThemePreferencesRepository
 import com.example.data.firebase.resolveAppCheckStrategy
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.example.data.media.ChatFileMetadataReader
 import com.example.data.media.FaizoCallForegroundService
 import com.example.data.media.VoiceEffect
@@ -22,6 +24,7 @@ import com.example.data.notifications.FaizoBackgroundAlertService
 import com.example.data.notifications.OemBrandFamily
 import com.example.data.notifications.ScheduledMessageItem
 import com.example.data.notifications.ScheduledMessagesSerializer
+import com.example.data.notifications.ScheduledSendClaimTracker
 import com.example.data.qr.QrConnectUtils
 import com.example.data.qr.QrFriendPayload
 import com.example.data.model.AppLanguage
@@ -76,6 +79,8 @@ import com.example.ui.components.localizedCallLogDisplay
 import com.example.ui.screens.SPLASH_CAPTION_TEXT
 import com.example.ui.screens.SPLASH_DURATION_MS
 import com.example.ui.screens.defaultSpeakerForCall
+import com.example.ui.screens.isParticipatingInCall
+import com.example.ui.screens.shouldAutoAcceptCall
 import com.example.ui.screens.shouldKeepOrOpenCallModal
 import com.example.ui.shouldManuallyPlayInAppTone
 import com.example.ui.shouldNotifyInAppMessage
@@ -1839,5 +1844,214 @@ class ExampleUnitTest {
         assertTrue(
             BatteryAndAutoStartHelper.candidateAutoStartComponents(OemBrandFamily.STOCK_OTHER).isEmpty(),
         )
+    }
+
+    @Test
+    fun isParticipatingInCall_distinguishesCallerCalleeAndEndedCalls() {
+        assertFalse(isParticipatingInCall(null, "u1"))
+
+        val ringingDirect = VoiceCallSession(
+            id = "call1",
+            callerId = "u1",
+            status = "ringing",
+            memberUids = listOf("u1", "u2"),
+            joinedUids = listOf("u1"),
+        )
+        assertTrue(isParticipatingInCall(ringingDirect, "u1"))
+        assertFalse(isParticipatingInCall(ringingDirect, "u2"))
+
+        val connectedDirect = ringingDirect.copy(status = "connected", joinedUids = listOf("u1", "u2"))
+        assertTrue(isParticipatingInCall(connectedDirect, "u1"))
+        assertTrue(isParticipatingInCall(connectedDirect, "u2"))
+
+        val endedDirect = connectedDirect.copy(status = "ended")
+        assertFalse(isParticipatingInCall(endedDirect, "u1"))
+        assertFalse(isParticipatingInCall(endedDirect, "u2"))
+
+        val groupRinging = VoiceCallSession(
+            id = "gcall1",
+            callerId = "u1",
+            status = "connected",
+            memberUids = listOf("u1", "u2", "u3"),
+            joinedUids = listOf("u1", "u2"),
+        )
+        assertTrue(isParticipatingInCall(groupRinging, "u1"))
+        assertTrue(isParticipatingInCall(groupRinging, "u2"))
+        assertFalse(isParticipatingInCall(groupRinging, "u3"))
+    }
+
+    @Test
+    fun firestoreProvider_configuresPersistentDiskCacheSettings() {
+        val settings = FirestoreProvider.buildPersistentSettings()
+        val cacheSettings = settings.cacheSettings as? PersistentCacheSettings
+        assertTrue(cacheSettings != null)
+        assertEquals(100L * 1024L * 1024L, cacheSettings?.sizeBytes)
+    }
+
+    @Test
+    fun pendingUploads_deduplicateAgainstOfflineCachedFirestoreMessages() {
+        val queuedText = PendingMediaUpload(
+            localId = "msg_offline_1",
+            messageType = MessageType.TEXT,
+            displayName = "Assalamu Alaikum",
+            isFailed = false,
+        )
+        val staleFailedText = PendingMediaUpload(
+            localId = "msg_offline_2",
+            messageType = MessageType.TEXT,
+            displayName = "Already in Firestore cache",
+            isFailed = true,
+        )
+        val failedVideoStillNeedsStorage = PendingMediaUpload(
+            localId = "video_offline_3",
+            messageType = MessageType.VIDEO,
+            displayName = "clip.mp4",
+            isFailed = true,
+        )
+        val visibleFromCache = listOf(
+            ChatMessage(id = "msg_offline_1", text = "Assalamu Alaikum", isPendingSync = true),
+            ChatMessage(id = "msg_offline_2", text = "Already in Firestore cache", isPendingSync = false),
+        )
+
+        val remaining = ChatDetailViewModel.filterDisplayablePendingUploads(
+            pendingUploads = listOf(queuedText, staleFailedText, failedVideoStillNeedsStorage),
+            visibleMessages = visibleFromCache,
+        )
+        assertEquals(listOf("video_offline_3"), remaining.map { it.localId })
+        assertTrue(visibleFromCache.first().isPendingSync)
+        assertFalse(visibleFromCache.last().isPendingSync)
+
+        val pendingConv = Conversation(id = "c1", lastMessageText = "Hi", isPendingSync = true)
+        assertTrue(pendingConv.isPendingSync)
+        assertFalse(Conversation(id = "c2").isPendingSync)
+    }
+
+    @Test
+    fun recoverLoadedPendingUploads_marksInterruptedItemsRetryableAndSkipsSynced() {
+        val synced = PendingMediaUpload(
+            localId = "m_synced",
+            messageType = MessageType.TEXT,
+            displayName = "Done",
+            isFailed = false,
+        )
+        val interrupted = PendingMediaUpload(
+            localId = "m_paused",
+            messageType = MessageType.IMAGE,
+            displayName = "Photo",
+            isFailed = false,
+        )
+        val alreadyFailed = PendingMediaUpload(
+            localId = "m_failed",
+            messageType = MessageType.VIDEO,
+            displayName = "Video",
+            isFailed = true,
+            errorMessage = "Offline",
+        )
+
+        val recovered = ChatDetailViewModel.recoverLoadedPendingUploads(
+            saved = listOf(synced, interrupted, alreadyFailed),
+            visibleMessageIds = setOf("m_synced"),
+            inFlightIds = emptySet(),
+            existingIds = emptySet(),
+        )
+        assertEquals(listOf("m_paused", "m_failed"), recovered.map { it.localId })
+        assertTrue(recovered[0].isFailed)
+        assertEquals("Offline", recovered[1].errorMessage)
+    }
+
+    @Test
+    fun groupCall_modalAndAutoAccept_respectParticipationState() {
+        val groupConnected = VoiceCallSession(
+            id = "g_call_99",
+            callerId = "u1",
+            status = "connected",
+            memberUids = listOf("u1", "u2", "u3"),
+            joinedUids = listOf("u1", "u2"),
+        )
+
+        // Non-joined 3rd group member opening the chat must NOT get an unjoined dead call modal
+        assertFalse(
+            shouldKeepOrOpenCallModal(
+                call = groupConnected,
+                currentUserId = "u3",
+                isStartingCall = false,
+                currentlyShowing = false,
+                minimizedCallId = null,
+            )
+        )
+        // Joined member DOES get the modal (unless minimized)
+        assertTrue(
+            shouldKeepOrOpenCallModal(
+                call = groupConnected,
+                currentUserId = "u2",
+                isStartingCall = false,
+                currentlyShowing = false,
+                minimizedCallId = null,
+            )
+        )
+
+        // Notification "Accept" should still auto-accept for u3 even after u2 already turned status to connected
+        assertTrue(
+            shouldAutoAcceptCall(
+                call = groupConnected,
+                targetCallId = "g_call_99",
+                currentUserId = "u3",
+                autoAcceptedDone = false,
+            )
+        )
+        // Already-joined member or caller or already-done should NOT re-trigger auto-accept
+        assertFalse(
+            shouldAutoAcceptCall(
+                call = groupConnected,
+                targetCallId = "g_call_99",
+                currentUserId = "u2",
+                autoAcceptedDone = false,
+            )
+        )
+        assertFalse(
+            shouldAutoAcceptCall(
+                call = groupConnected,
+                targetCallId = "g_call_99",
+                currentUserId = "u1",
+                autoAcceptedDone = false,
+            )
+        )
+        assertFalse(
+            shouldAutoAcceptCall(
+                call = groupConnected,
+                targetCallId = "g_call_99",
+                currentUserId = "u3",
+                autoAcceptedDone = true,
+            )
+        )
+    }
+
+    @Test
+    fun scheduledSendClaimTracker_preventsConcurrentDuplicateClaimsUntilReleased() {
+        val tracker = ScheduledSendClaimTracker()
+        assertFalse(tracker.tryClaim(""))
+        assertTrue(tracker.tryClaim("sched_1"))
+        assertFalse(tracker.tryClaim("sched_1"))
+        assertTrue(tracker.tryClaim("sched_2"))
+
+        tracker.release("sched_1")
+        assertTrue(tracker.tryClaim("sched_1"))
+    }
+
+    @Test
+    fun voiceEffects_boundedFallbackWavStaysWithinFirestoreSizeCap() {
+        val shortSamples = ShortArray(16_000) { (it % 300).toShort() }
+        val shortWav = VoiceEffectsProcessor.buildBoundedFallbackWavBytes(shortSamples)
+        assertEquals(44 + shortSamples.size * 2, shortWav.size)
+        assertEquals("wav", VoiceEffectsProcessor.decodeBase64AudioHeaderSniff(shortWav))
+
+        // 90s PCM stretched with DEEP effect (~1.89M samples) must stay strictly <= MAX_OUTPUT_BYTES
+        val ninetySecSamples = ShortArray(16_000 * 90) { ((it * 7) % 12000).toShort() }
+        val deepStretched = VoiceEffectsProcessor.applyEffect(ninetySecSamples, VoiceEffect.DEEP)
+        val boundedDeepWav = VoiceEffectsProcessor.buildBoundedFallbackWavBytes(deepStretched)
+        assertTrue(boundedDeepWav.size <= VoiceEffectsProcessor.MAX_OUTPUT_BYTES)
+        assertEquals("wav", VoiceEffectsProcessor.decodeBase64AudioHeaderSniff(boundedDeepWav))
+        val estimatedBase64Len = ((boundedDeepWav.size + 2) / 3) * 4
+        assertTrue(estimatedBase64Len <= 550_000)
     }
 }

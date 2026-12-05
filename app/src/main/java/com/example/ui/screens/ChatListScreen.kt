@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Videocam
@@ -1130,10 +1131,23 @@ private fun ConversationRowCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (lastMsgSentByMe && searchMatchSnippet.isNullOrBlank()) {
+                            val isPending = conversation.isPendingSync && !lastMsgSeenByOther
                             Icon(
-                                imageVector = if (lastMsgSeenByOther) Icons.Rounded.DoneAll else Icons.Rounded.Done,
-                                contentDescription = if (lastMsgSeenByOther) strings.seenDesc else strings.sentDesc,
-                                tint = if (lastMsgSeenByOther) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                imageVector = when {
+                                    isPending -> Icons.Rounded.Schedule
+                                    lastMsgSeenByOther -> Icons.Rounded.DoneAll
+                                    else -> Icons.Rounded.Done
+                                },
+                                contentDescription = when {
+                                    isPending -> strings.queuedOfflineDesc
+                                    lastMsgSeenByOther -> strings.seenDesc
+                                    else -> strings.sentDesc
+                                },
+                                tint = when {
+                                    isPending -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                    lastMsgSeenByOther -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier.size(15.dp),
                             )
                             Spacer(Modifier.width(4.dp))

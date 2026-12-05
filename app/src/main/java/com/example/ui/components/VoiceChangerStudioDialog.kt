@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.dp
 import com.example.data.media.VoiceEffect
 import com.example.data.media.VoiceEffectsProcessor
 import com.example.ui.theme.rememberAppStrings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -65,16 +67,24 @@ fun VoiceChangerStudioDialog(
     var selectedEffect by remember { mutableStateOf(VoiceEffect.NORMAL) }
     var isPreviewPlaying by remember { mutableStateOf(false) }
     var isEncoding by remember { mutableStateOf(false) }
+    var encodeErrorMessage by remember { mutableStateOf<String?>(null) }
     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var previewTempFile by remember { mutableStateOf<File?>(null) }
+    var previewJob by remember { mutableStateOf<Job?>(null) }
 
-    val stopPreview: () -> Unit = {
+    val releasePreviewAudio: () -> Unit = {
         runCatching { activePlayer?.stop() }
         runCatching { activePlayer?.release() }
         activePlayer = null
         runCatching { previewTempFile?.delete() }
         previewTempFile = null
         isPreviewPlaying = false
+    }
+
+    val stopPreview: () -> Unit = {
+        previewJob?.cancel()
+        previewJob = null
+        releasePreviewAudio()
     }
 
     DisposableEffect(Unit) {
@@ -143,6 +153,7 @@ fun VoiceChangerStudioDialog(
                             selected = selectedEffect == fx,
                             onClick = {
                                 if (!isEncoding) {
+                                    encodeErrorMessage = null
                                     stopPreview()
                                     selectedEffect = fx
                                 }
@@ -179,33 +190,42 @@ fun VoiceChangerStudioDialog(
                         }
                         OutlinedButton(
                             onClick = {
-                                if (isPreviewPlaying) {
+                                if (isPreviewPlaying || previewJob?.isActive == true) {
                                     stopPreview()
                                 } else {
-                                    scope.launch {
-                                        stopPreview()
-                                        val wavBytes = withContext(Dispatchers.Default) {
-                                            val processed = VoiceEffectsProcessor.applyEffect(rawPcm, selectedEffect)
-                                            VoiceEffectsProcessor.buildWavBytes(processed)
-                                        }
-                                        val file = withContext(Dispatchers.IO) {
-                                            File(context.cacheDir, "fx_preview_${System.currentTimeMillis()}.wav").apply {
-                                                writeBytes(wavBytes)
+                                    encodeErrorMessage = null
+                                    stopPreview()
+                                    val effectToPreview = selectedEffect
+                                    previewJob = scope.launch {
+                                        try {
+                                            val wavBytes = withContext(Dispatchers.Default) {
+                                                val processed = VoiceEffectsProcessor.applyEffect(rawPcm, effectToPreview)
+                                                VoiceEffectsProcessor.buildWavBytes(processed)
                                             }
-                                        }
-                                        previewTempFile = file
-                                        val mp = MediaPlayer().apply {
-                                            setDataSource(file.absolutePath)
-                                            setOnCompletionListener { stopPreview() }
-                                            setOnErrorListener { _, _, _ ->
-                                                stopPreview()
-                                                true
+                                            val file = withContext(Dispatchers.IO) {
+                                                File(context.cacheDir, "fx_preview_${System.currentTimeMillis()}.wav").apply {
+                                                    writeBytes(wavBytes)
+                                                }
                                             }
-                                            prepare()
-                                            start()
+                                            previewTempFile = file
+                                            val mp = MediaPlayer().apply {
+                                                setDataSource(file.absolutePath)
+                                                setOnCompletionListener { releasePreviewAudio() }
+                                                setOnErrorListener { _, _, _ ->
+                                                    releasePreviewAudio()
+                                                    true
+                                                }
+                                                prepare()
+                                                start()
+                                            }
+                                            activePlayer = mp
+                                            isPreviewPlaying = true
+                                        } catch (ce: CancellationException) {
+                                            releasePreviewAudio()
+                                            throw ce
+                                        } catch (_: Throwable) {
+                                            releasePreviewAudio()
                                         }
-                                        activePlayer = mp
-                                        isPreviewPlaying = true
                                     }
                                 }
                             },
@@ -224,6 +244,15 @@ fun VoiceChangerStudioDialog(
                             Text(if (isPreviewPlaying) strings.voicePreviewStop else strings.voicePreviewPlay)
                         }
                     }
+                }
+
+                val errorMsg = encodeErrorMessage
+                if (!errorMsg.isNullOrBlank()) {
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
 
                 if (isEncoding) {
@@ -245,21 +274,38 @@ fun VoiceChangerStudioDialog(
             Button(
                 onClick = {
                     if (isEncoding) return@Button
+                    encodeErrorMessage = null
                     stopPreview()
                     isEncoding = true
+                    val effectToSend = selectedEffect
                     scope.launch {
-                        val result = withContext(Dispatchers.Default) {
-                            val processed = VoiceEffectsProcessor.applyEffect(rawPcm, selectedEffect)
-                            val encoded = VoiceEffectsProcessor.encodeM4aOrCompactWav(context, processed)
-                            val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
-                            val finalSec = maxOf(
-                                1L,
-                                processed.size.toLong() / VoiceEffectsProcessor.SAMPLE_RATE_16K.toLong(),
-                            )
-                            b64 to finalSec
+                        try {
+                            val result = withContext(Dispatchers.Default) {
+                                val processed = VoiceEffectsProcessor.applyEffect(rawPcm, effectToSend)
+                                val encoded = VoiceEffectsProcessor.encodeM4aOrCompactWav(context, processed)
+                                val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
+                                if (b64.length > 540_000) {
+                                    null
+                                } else {
+                                    val finalSec = maxOf(
+                                        1L,
+                                        processed.size.toLong() / VoiceEffectsProcessor.SAMPLE_RATE_16K.toLong(),
+                                    )
+                                    b64 to finalSec
+                                }
+                            }
+                            if (result != null) {
+                                onSendVoice(result.first, result.second)
+                            } else {
+                                encodeErrorMessage = strings.voiceTooShortError
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            encodeErrorMessage = strings.voiceTooShortError
+                        } finally {
+                            isEncoding = false
                         }
-                        isEncoding = false
-                        onSendVoice(result.first, result.second)
                     }
                 },
                 enabled = !isEncoding,

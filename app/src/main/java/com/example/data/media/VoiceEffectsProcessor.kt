@@ -26,7 +26,8 @@ enum class VoiceEffect(val key: String, val emoji: String) {
  */
 object VoiceEffectsProcessor {
     const val SAMPLE_RATE_16K = 16_000
-    private const val MAX_OUTPUT_BYTES = 380_000
+    internal const val MAX_OUTPUT_BYTES = 380_000
+    private const val MAX_CODEC_IDLE_ITERATIONS = 400
 
     fun applyEffect(
         samples: ShortArray,
@@ -114,28 +115,51 @@ object VoiceEffectsProcessor {
         return buf.array()
     }
 
+    internal fun buildBoundedFallbackWavBytes(
+        samples: ShortArray,
+        sampleRate: Int = SAMPLE_RATE_16K,
+        maxBytes: Int = MAX_OUTPUT_BYTES,
+    ): ByteArray {
+        if (samples.isEmpty()) return buildWavBytes(ShortArray(1), sampleRate)
+        val rawByteSize = 44L + samples.size.toLong() * 2L
+        if (rawByteSize <= maxBytes.toLong()) {
+            return buildWavBytes(samples, sampleRate)
+        }
+        val maxSamples = ((maxBytes - 44) / 2).coerceAtLeast(1)
+        val step = samples.size.toDouble() / maxSamples.toDouble()
+        val downsampled = ShortArray(maxSamples) { idx ->
+            val srcIdx = (idx * step).toInt().coerceIn(0, samples.lastIndex)
+            samples[srcIdx]
+        }
+        val adjustedRate = (sampleRate / step).roundToInt().coerceIn(1_600, sampleRate)
+        return buildWavBytes(downsampled, adjustedRate)
+    }
+
     fun encodeM4aOrCompactWav(
         context: Context,
         samples: ShortArray,
         sampleRate: Int = SAMPLE_RATE_16K,
     ): ByteArray {
-        val m4a = runCatching { encodeToAacM4aBytes(context, samples, sampleRate) }.getOrNull()
-        if (m4a != null && m4a.isNotEmpty() && m4a.size <= MAX_OUTPUT_BYTES) {
-            return m4a
+        val m4aPrimary = runCatching {
+            encodeToAacM4aBytes(context, samples, sampleRate, bitRate = 24_000)
+        }.getOrNull()
+        if (m4aPrimary != null && m4aPrimary.isNotEmpty() && m4aPrimary.size <= MAX_OUTPUT_BYTES) {
+            return m4aPrimary
         }
-        // Fallback: WAV (downsample 16k -> 8k if long so it stays compact)
-        val rawWav = buildWavBytes(samples, sampleRate)
-        if (rawWav.size <= MAX_OUTPUT_BYTES) return rawWav
-        val decimated = ShortArray((samples.size / 2).coerceAtLeast(1)) { idx ->
-            samples[(idx * 2).coerceAtMost(samples.lastIndex)]
+        val m4aCompact = runCatching {
+            encodeToAacM4aBytes(context, samples, sampleRate, bitRate = 16_000)
+        }.getOrNull()
+        if (m4aCompact != null && m4aCompact.isNotEmpty() && m4aCompact.size <= MAX_OUTPUT_BYTES) {
+            return m4aCompact
         }
-        return buildWavBytes(decimated, sampleRate / 2)
+        return buildBoundedFallbackWavBytes(samples, sampleRate, MAX_OUTPUT_BYTES)
     }
 
     private fun encodeToAacM4aBytes(
         context: Context,
         samples: ShortArray,
         sampleRate: Int,
+        bitRate: Int = 24_000,
     ): ByteArray {
         val outFile = File(context.cacheDir, "fx_enc_${System.currentTimeMillis()}.m4a")
         var codec: MediaCodec? = null
@@ -148,7 +172,7 @@ object VoiceEffectsProcessor {
                 1,
             ).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 24_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
             }
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
@@ -166,11 +190,14 @@ object VoiceEffectsProcessor {
             var inputDone = false
             var outputDone = false
             var presentationTimeUs = 0L
+            var idleIterations = 0
 
             while (!outputDone) {
+                var madeProgress = false
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
+                        madeProgress = true
                         val inBuf = codec.getInputBuffer(inIdx)
                         inBuf?.clear()
                         if (inputOffset >= pcmBytes.size) {
@@ -196,6 +223,7 @@ object VoiceEffectsProcessor {
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        madeProgress = true
                         if (!muxerStarted) {
                             trackIndex = muxer.addTrack(codec.outputFormat)
                             muxer.start()
@@ -203,6 +231,7 @@ object VoiceEffectsProcessor {
                         }
                     }
                     outIdx >= 0 -> {
+                        madeProgress = true
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0 && muxerStarted) {
                             outBuf.position(bufferInfo.offset)
@@ -213,6 +242,14 @@ object VoiceEffectsProcessor {
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                             outputDone = true
                         }
+                    }
+                }
+                if (madeProgress) {
+                    idleIterations = 0
+                } else {
+                    idleIterations++
+                    if (idleIterations > MAX_CODEC_IDLE_ITERATIONS) {
+                        throw IllegalStateException("AAC encoder timed out without EOS")
                     }
                 }
             }

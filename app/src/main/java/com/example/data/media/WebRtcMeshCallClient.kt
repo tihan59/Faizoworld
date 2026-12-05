@@ -204,9 +204,10 @@ class WebRtcMeshCallClient(
             val targetPeers = filterEligibleMeshPeers(snapshot, localUid)
             val removed = peers.keys.filter { it !in targetPeers }
             removed.forEach { remoteUid ->
-                peers.remove(remoteUid)?.pc?.let { pc ->
-                    runCatching { pc.close() }
-                    runCatching { pc.dispose() }
+                peers.remove(remoteUid)?.let { removedSession ->
+                    removedSession.pendingRemoteCandidates.clear()
+                    runCatching { removedSession.pc.close() }
+                    runCatching { removedSession.pc.dispose() }
                 }
                 peerStates.remove(remoteUid)
             }
@@ -241,6 +242,13 @@ class WebRtcMeshCallClient(
                         }
 
                         override fun onSetFailure(error: String?) {
+                            runOnWorker {
+                                peers[fromUid]?.let { current ->
+                                    if (current.remoteOfferHandledSdp == sdp) {
+                                        current.remoteOfferHandledSdp = null
+                                    }
+                                }
+                            }
                             Log.w(MESH_TAG, "Mesh remote offer error ($fromUid): $error")
                         }
                     },
@@ -260,6 +268,13 @@ class WebRtcMeshCallClient(
                         }
 
                         override fun onSetFailure(error: String?) {
+                            runOnWorker {
+                                peers[fromUid]?.let { current ->
+                                    if (current.remoteAnswerHandledSdp == sdp) {
+                                        current.remoteAnswerHandledSdp = null
+                                    }
+                                }
+                            }
                             Log.w(MESH_TAG, "Mesh remote answer error ($fromUid): $error")
                         }
                     },
@@ -309,6 +324,7 @@ class WebRtcMeshCallClient(
         runCatching {
             executor.execute {
                 peers.values.forEach { session ->
+                    session.pendingRemoteCandidates.clear()
                     runCatching { session.pc.close() }
                     runCatching { session.pc.dispose() }
                 }
@@ -354,12 +370,11 @@ class WebRtcMeshCallClient(
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                    if (isDisposed) return
-                    runCatching {
-                        if (newState != null) {
-                            peerStates[remoteUid] = newState
-                            recomputeCombinedState()
-                        }
+                    if (isDisposed || newState == null) return
+                    runOnWorker {
+                        if (isDisposed || !peers.containsKey(remoteUid)) return@runOnWorker
+                        peerStates[remoteUid] = newState
+                        recomputeCombinedState()
                     }
                 }
 
